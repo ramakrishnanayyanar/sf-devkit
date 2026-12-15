@@ -1,0 +1,82 @@
+{
+  "manifest_version": 3,
+  "name": "SF DevKit - Deployments, SOQL & Apex Tools",
+  "short_name": "SF DevKit",
+  "version": "2.8.18",
+  "description": "Salesforce dev toolkit: deployments, validate & quick deploy, org compare, SOQL, data import/export, Apex, AI fixes.",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://*.salesforce.com/*",
+    "https://*.force.com/*",
+    "https://*.salesforce-setup.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open SF DevKit",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.lightning.force.com/*",
+        "https://*.my.salesforce.com/*",
+        "https://*.my.salesforce-setup.com/*"
+      ],
+      "js": [
+        "content.js",
+        "content-nav.js",
+        "content-tools.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.my.salesforce.com/p/mfpkg/AddToPackageFromChangeMgmtUi*",
+        "https://*.my.salesforce-setup.com/p/mfpkg/AddToPackageFromChangeMgmtUi*"
+      ],
+      "js": [
+        "content-cs.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "optional_host_permissions": [
+    "https://api.anthropic.com/*",
+    "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  },
+  "minimum_chrome_version": "102",
+  "commands": {
+    "bug-report": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Bug report: screenshot and details of this Salesforce page"
+    }
+  }
+}

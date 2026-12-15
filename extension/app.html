@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SF DevKit</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="prodBanner" class="prod-banner" hidden>⚠️ PRODUCTION ORG — changes affect live data</div>
+  <header class="topbar">
+    <div class="brand"><img src="icons/icon32.png" alt=""> <b>SF DevKit</b></div>
+    <select id="orgSelect" title="Logged-in orgs"></select>
+    <button id="refreshOrgs" class="btn ghost" title="Re-detect logged-in orgs">⟳</button>
+    <div id="orgInfo" class="org-info"></div>
+    <button id="searchBtn" class="btn ghost search-btn" title="Search tools, paste an Id or SOQL (Ctrl+K)">🔎 Search <kbd>Ctrl K</kbd></button>
+    <button id="feedbackBtn" class="btn ghost" title="Rate SF DevKit, report a bug or suggest an idea">💬 Feedback</button>
+    <button id="tourBtn" class="btn ghost" title="Quick tour">❔</button>
+    <button id="themeBtn" class="btn ghost" title="Theme">🌓</button>
+    <a id="openOrg" class="btn ghost" target="_blank" rel="noopener" href="#">Open org ↗</a>
+  </header>
+  <div class="layout">
+    <nav id="nav"></nav>
+    <main id="main">
+      <div id="panes"></div>
+      <footer class="foot"><div class="foot-links"><a data-store-link="reviews" target="_blank" rel="noopener">⭐ Rate SF DevKit</a><span>·</span><a data-store-link="support" target="_blank" rel="noopener">💬 Feedback</a><span>·</span><span>Made by Ramki</span><a href="https://www.linkedin.com/in/ramakrishnanayyanar/" target="_blank" rel="noopener">LinkedIn</a><span>·</span><a href="https://ramki-dev-ed.my.site.com/RamkiResume/" target="_blank" rel="noopener">Profile</a></div>SF DevKit is an independent tool and is not affiliated with or endorsed by Salesforce, Inc.</footer>
+    </main>
+  </div>
+  <div id="palette" class="palette" hidden>
+    <div class="pal-box">
+      <input id="paletteInput" class="pal-input" placeholder="Search tools… or paste a record Id, SELECT query or /services/ path" autocomplete="off">
+      <div id="paletteList" class="pal-list"></div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

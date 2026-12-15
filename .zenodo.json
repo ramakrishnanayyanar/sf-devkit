@@ -1,0 +1,39 @@
+{
+  "upload_type": "software",
+  "title": "SF DevKit – Deployments, SOQL & Apex Tools for Salesforce",
+  "description": "A free browser extension (Chrome, Edge, Firefox) for Salesforce developers and admins: deployments, validate and quick deploy, SOQL, data import and export, Apex tools, access and org tools. No backend server and no tracking; all calls go from the browser to the user's own Salesforce org.",
+  "creators": [
+    {
+      "name": "Ayyanar, Ramakrishnan",
+      "affiliation": "Ramki Soft Solutions"
+    }
+  ],
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "Salesforce",
+    "browser extension",
+    "developer tools",
+    "SOQL",
+    "Apex",
+    "deployment",
+    "DevOps"
+  ],
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/ramakrishnanayyanar/sf-devkit",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://chromewebstore.google.com/detail/sf-devkit-deployments-soq/jknfnlpmfigoalnicgdcdbigjmcbajmo",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://microsoftedge.microsoft.com/addons/detail/sf-devkit-deployments-/mfnepionepbdkiiepahjllfjenkgnfam",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

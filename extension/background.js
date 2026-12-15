@@ -1,0 +1,195 @@
+// SF DevKit background worker:
+//  - opens the app (toolbar icon / floating Inspect button)
+//  - runs scheduled Quick Deploys (best effort, via chrome.alarms)
+//  - answers read-only API calls for the in-page navigator and API-name overlay
+import { SETUP_PAGES } from './js/setup-pages.js';
+import { getPolicy, orgBlockReason, hostEnvKind } from './js/policy.js';
+import { isSalesforceApiHost, isValidValidationId } from './js/security.js';
+
+// Opens this feedback form in a new tab when someone uninstalls SF DevKit. Empty = no page.
+const UNINSTALL_FORM = 'https://form.jotform.com/263458109157058';
+{
+  // version and browser fill the form's hidden fields (Jotform pre-fills by field name)
+  const ua = navigator.userAgent;
+  const browser = /Firefox\//.test(ua) ? 'Firefox' : /\bEdg\//.test(ua) ? 'Edge' : 'Chrome';
+  const url = `${UNINSTALL_FORM}?version=${encodeURIComponent(chrome.runtime.getManifest().version)}&browser=${browser}`;
+  try { Promise.resolve(chrome.runtime.setUninstallURL(url)).catch(() => {}); } catch { /* not supported: no form */ }
+}
+
+const SF_PAGE_HOST_RE = /^(?:[a-z0-9-]+\.)*(?:salesforce\.com|force\.com|salesforce-setup\.com)$/i;
+const TAB_RE = /^[a-z]{2,20}$/;
+
+function openApp(from, record, index, tab, arg) {
+  const p = new URLSearchParams();
+  if (from) p.set('from', from);
+  if (record) p.set('record', record);
+  if (arg && /^[\w:.-]{1,120}$/.test(arg)) p.set('arg', arg);
+  const q = p.toString();
+  const hash = tab && TAB_RE.test(tab) ? tab : record ? 'record' : '';
+  const url = chrome.runtime.getURL('app.html') + (q ? '?' + q : '') + (hash ? '#' + hash : '');
+  chrome.tabs.create({ url, index });
+}
+
+function apiHostOf(host) {
+  return host
+    .replace(/\.lightning\.force\.com$/i, '.my.salesforce.com')
+    .replace(/\.my\.salesforce-setup\.com$/i, '.my.salesforce.com')
+    .replace(/--c\.(sandbox\.|scratch\.|develop\.)?vf\.force\.com$/i, '.$1my.salesforce.com');
+}
+const versions = new Map();
+async function sfGet(from, path) {
+  const host = apiHostOf(String(from || ''));
+  if (!isSalesforceApiHost(host)) throw new Error('Not a trusted Salesforce API host.');
+  const c = await chrome.cookies.get({ url: `https://${host}/`, name: 'sid' });
+  if (!c || !c.value) throw new Error('Not logged in to this org.');
+  const why = orgBlockReason(await getPolicy(), { orgId: String(c.value).split('!')[0], envKind: hostEnvKind(host) });
+  if (why) throw new Error(why);
+  const headers = { Authorization: `Bearer ${c.value}`, Accept: 'application/json' };
+  if (!versions.has(host)) {
+    const r = await fetch(`https://${host}/services/data/`, { headers, credentials: 'omit' });
+    const list = r.ok ? await r.json() : [];
+    versions.set(host, (list[list.length - 1] || {}).version || '62.0');
+  }
+  const full = path.replace('{v}', 'v' + versions.get(host));
+  const res = await fetch(`https://${host}${full}`, { headers, credentials: 'omit' });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((Array.isArray(data) && data[0] && data[0].message) || `HTTP ${res.status}`);
+  return data;
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  let from = '';
+  try {
+    const u = new URL(tab.url || '');
+    if (SF_PAGE_HOST_RE.test(u.hostname)) from = u.hostname;
+  } catch (e) { /* not a normal URL */ }
+  chrome.action.setBadgeText({ text: '' });
+  openApp(from, null, (tab.index ?? 0) + 1);
+});
+
+// ---------- bug report: screenshot + page details, handed to the Bug Report tab ----------
+const clip = (v, n) => String(v ?? '').slice(0, n);
+function cleanPage(p = {}) {
+  return {
+    title: clip(p.title, 300),
+    recordId: /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(p.recordId || '') ? p.recordId : '',
+    object: /^\w{1,80}$/.test(p.object || '') ? p.object : '',
+    errors: Array.isArray(p.errors) ? p.errors.slice(0, 10).map((e) => clip(e, 500)) : [],
+    viewport: clip(p.viewport, 20), ua: clip(p.ua, 400), lang: clip(p.lang, 20), tz: clip(p.tz, 60),
+  };
+}
+async function startBugReport(tab, page) {
+  let host = '';
+  try { host = new URL(tab.url).hostname; } catch (e) { /* ignore */ }
+  if (!SF_PAGE_HOST_RE.test(host)) return;
+  let img = '';
+  let imgError = '';
+  // Works with activeTab (shortcut) and, on newer Chrome, with the Salesforce host permission.
+  try { img = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 85 }); } catch (e) { imgError = e.message || 'Screenshot not allowed'; }
+  await chrome.storage.session.set({ bugReport: { img, imgError, url: clip(tab.url, 2000), host, page: cleanPage(page), at: new Date().toISOString() } });
+  openApp(host, null, (tab.index ?? 0) + 1, 'bugreport');
+}
+chrome.commands?.onCommand.addListener((cmd, tab) => {
+  if (cmd !== 'bug-report' || !tab) return;
+  chrome.tabs.sendMessage(tab.id, { type: 'sfdk-bug-collect' }, (page) => { void chrome.runtime.lastError; startBugReport(tab, page || {}); });
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || sender.id !== chrome.runtime.id) return;
+  if (msg.type === 'sfdk-bug' && sender.tab) { startBugReport(sender.tab, msg.page); return; }
+  if (msg.type === 'sfdk-open') {
+    const from = SF_PAGE_HOST_RE.test(msg.from || '') ? msg.from : '';
+    const record = /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(msg.record || '') ? msg.record : null;
+    openApp(from, record, sender.tab ? sender.tab.index + 1 : undefined, msg.tab, msg.arg);
+    return;
+  }
+  if (msg.type === 'sfdk-setup-pages') { reply(SETUP_PAGES); return; }
+  if (msg.type === 'sfdk-orgs') { listOrgs().then(reply, () => reply({ sessions: [], saved: [] })); return true; }
+  if (msg.type === 'sfdk-get') {
+    // Read-only: GET on the REST/Tooling API of the org the calling tab is on.
+    const tabHost = (() => { try { return new URL(sender.tab.url).hostname; } catch (e) { return ''; } })();
+    const path = String(msg.path || '');
+    if (!tabHost || !SF_PAGE_HOST_RE.test(tabHost) || !path.startsWith('/services/data/{v}/') || path.includes('..') || path.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(path)) { reply({ ok: false, error: 'Blocked request' }); return; }
+    sfGet(tabHost, path).then((data) => reply({ ok: true, data }), (e) => reply({ ok: false, error: e.message }));
+    return true;
+  }
+});
+
+// ---------- logged-in orgs (from the sid cookies; no passwords) ----------
+function hostScore(h) {
+  if (h.endsWith('.my.salesforce.com')) return 3;
+  if (/^[a-z]{2,4}\d+(-s)?\.salesforce\.com$/.test(h)) return 2;
+  return 0;
+}
+async function listOrgs() {
+  const cookies = await chrome.cookies.getAll({ name: 'sid' });
+  const byOrg = new Map();
+  for (const c of cookies) {
+    const host = c.domain.replace(/^\./, '').toLowerCase();
+    if (!c.value || !c.value.includes('!')) continue;
+    const score = hostScore(host);
+    if (!score) continue;
+    const orgId = c.value.split('!')[0];
+    const prev = byOrg.get(orgId);
+    if (!prev || score > prev.score) byOrg.set(orgId, { orgId, host, sid: c.value, score });
+  }
+  const { orgNames = {}, orgNick = {}, savedOrgs = [] } = await chrome.storage.local.get(['orgNames', 'orgNick', 'savedOrgs']);
+  let dirty = false;
+  await Promise.all([...byOrg.values()].filter((s) => !orgNames[s.orgId]).map(async (s) => {
+    try {
+      const v = await fetch(`https://${s.host}/services/data/`, { credentials: 'omit', headers: { Authorization: `Bearer ${s.sid}` } }).then((r) => r.json());
+      const ver = (v[v.length - 1] || {}).version || '62.0';
+      const r = await fetch(`https://${s.host}/services/data/v${ver}/query/?q=${encodeURIComponent('SELECT Name, IsSandbox, OrganizationType FROM Organization')}`, { credentials: 'omit', headers: { Authorization: `Bearer ${s.sid}` } }).then((x) => x.json());
+      const o = (r.records || [])[0];
+      if (o) { orgNames[s.orgId] = { name: o.Name, isSandbox: o.IsSandbox, type: o.OrganizationType }; dirty = true; }
+    } catch (e) { /* expired session: show host only */ }
+  }));
+  if (dirty) chrome.storage.local.set({ orgNames }).catch(() => {});
+  const sessions = [...byOrg.values()].map((s) => {
+    const n = orgNames[s.orgId] || {};
+    return { orgId: s.orgId, host: s.host, lightning: s.host.replace(/\.my\.salesforce\.com$/i, '.lightning.force.com'), name: orgNick[s.orgId] || n.name || s.host.split('.')[0], isSandbox: n.isSandbox, type: n.type || '' };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  return { sessions, saved: savedOrgs };
+}
+
+const xmlEsc = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (!alarm.name.startsWith('sfdk-qd-')) return;
+  const { scheduled = [] } = await chrome.storage.local.get('scheduled');
+  const job = scheduled.find((j) => j.alarm === alarm.name);
+  if (!job || job.status !== 'Scheduled') return;
+  try {
+    if (!isSalesforceApiHost(job.host)) throw new Error('Invalid Salesforce API host.');
+    if (!isValidValidationId(job.validationId)) throw new Error('Invalid validation ID.');
+    if (job.production && (job.productionConfirmed !== true || job.confirmedOrgName !== job.orgName)) throw new Error('Production schedule is missing its explicit confirmation.');
+    if (!/^\d{2,3}\.0$/.test(String(job.apiVersion))) throw new Error('Invalid API version.');
+    const policy = await getPolicy();
+    const isProduction = job.production === true || (job.production == null && hostEnvKind(job.host) === 'prod');
+    const blocked = orgBlockReason(policy, { orgId: job.orgId, envKind: isProduction ? 'prod' : 'sbx' });
+    if (blocked) throw new Error(blocked);
+    if (policy.readOnlyProduction && isProduction) throw new Error('Read-only in production: this scheduled deploy was blocked (company policy or your Production lock).');
+    const c = await chrome.cookies.get({ url: `https://${job.host}/`, name: 'sid' });
+    if (!c || !c.value) throw new Error('Not logged in to the org at the scheduled time.');
+    if (String(c.value).split('!')[0] !== String(job.orgId)) throw new Error('The active Salesforce session does not match the org selected when this job was scheduled.');
+    const env = '<?xml version="1.0" encoding="utf-8"?><env:Envelope xmlns:env="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">'
+      + `<env:Header><met:SessionHeader><met:sessionId>${xmlEsc(c.value)}</met:sessionId></met:SessionHeader></env:Header>`
+      + `<env:Body><met:deployRecentValidation><met:validationId>${xmlEsc(job.validationId)}</met:validationId></met:deployRecentValidation></env:Body></env:Envelope>`;
+    const res = await fetch(`https://${job.host}/services/Soap/m/${job.apiVersion}`, {
+      method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'Content-Type': 'text/xml; charset=UTF-8', SOAPAction: '""' }, body: env,
+    });
+    const txt = await res.text();
+    const fault = txt.match(/<faultstring>([\s\S]*?)<\/faultstring>/);
+    if (fault || !res.ok) throw new Error(fault ? fault[1] : `HTTP ${res.status}`);
+    const id = (txt.match(/<(?:\w+:)?result>([^<]+)<\/(?:\w+:)?result>/) || [])[1];
+    job.status = 'Started';
+    job.deployId = id || '';
+  } catch (e) {
+    job.status = 'Failed';
+    job.error = e.message;
+  }
+  job.ranAt = Date.now();
+  await chrome.storage.local.set({ scheduled });
+  chrome.action.setBadgeBackgroundColor({ color: job.status === 'Started' ? '#2e844a' : '#c23934' });
+  chrome.action.setBadgeText({ text: job.status === 'Started' ? '✓' : '!' });
+});

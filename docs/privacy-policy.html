@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SF DevKit Privacy Policy</title>
+<style>
+body{font:16px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#1b1b1b}
+h1{font-size:28px}h2{font-size:20px;margin-top:32px}
+table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f4f6f9}
+code{background:#f1f1f1;padding:1px 5px;border-radius:4px}.muted{color:#666}
+</style>
+</head>
+<body>
+<h1>SF DevKit Privacy Policy</h1>
+<p class="muted">Last updated 15 December 2026</p>
+
+<h2>Summary</h2>
+<p>SF DevKit does not collect, store, sell or share any of your data. It has no server of its own. Every Salesforce call goes straight from your browser to your own Salesforce org, and your settings stay on your own device.</p>
+<p>This policy covers the SF DevKit browser extension ("SF DevKit", "we") published by Ramki Soft Solutions on the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons. It applies to every user and every organization that uses it.</p>
+
+<h2>How SF DevKit works with your Salesforce org</h2>
+<p>SF DevKit uses the Salesforce session you already have open in your browser. It reads the session cookie only to call the Salesforce APIs (REST, Tooling and Metadata) of that same org, and it never saves the session.</p>
+<ul>
+<li>No usernames, passwords or access tokens are asked for or stored.</li>
+<li>You see only the data and metadata your Salesforce user is already allowed to see. SF DevKit cannot bypass Salesforce security.</li>
+<li>Salesforce data shown in SF DevKit stays in your browser. It is not copied to us or to anyone else.</li>
+<li>Files you export (CSV, Excel, zip) are saved only to your own device, where you choose.</li>
+</ul>
+
+<h2>Data we collect</h2>
+<p>We collect none. SF DevKit has:</p>
+<ul>
+<li>no backend server or database</li>
+<li>no analytics, telemetry, crash reporting or usage tracking</li>
+<li>no advertising, cookies or trackers of its own</li>
+<li>no user accounts or sign-up</li>
+</ul>
+<p>We never receive your Salesforce data, metadata, source code, personal information or browsing activity.</p>
+<p>One exception: when you uninstall SF DevKit, a short optional feedback form opens (hosted by Jotform). Its web address carries only the extension version and the browser name, never org, user or usage data. Anything else is sent only if you choose to fill in the form.</p>
+
+<h2>Data stored on your device</h2>
+<p>SF DevKit keeps a few things in your browser's local extension storage so it works the way you set it up. This data never leaves your device.</p>
+<table>
+<thead><tr><th>What</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Settings (theme, menu layout, favourites, production lock)</td><td>Remember how you like the app</td></tr>
+<tr><td>Org names and nicknames you give</td><td>Show readable names in the org switcher</td></tr>
+<tr><td>Saved queries, query history and walkthrough guides</td><td>Let you reuse your own work</td></tr>
+<tr><td>Org-wide Search index (kept 24 hours, per org)</td><td>Search your org's code and metadata quickly</td></tr>
+<tr><td>Scheduled Quick Deploy jobs</td><td>Run a deploy at the time you chose</td></tr>
+<tr><td>Bug report screenshots and drafts</td><td>Build a bug report; kept only for the browser session</td></tr>
+<tr><td>AI provider API keys (only if you add one)</td><td>Call the AI provider you picked; kept only until you close the browser</td></tr>
+</tbody>
+</table>
+<p>To delete all of it, remove the extension, or clear its data from your browser's extension settings.</p>
+
+<h2>Optional AI features</h2>
+<p>AI features are off until you turn them on. They work only with your own API key for Anthropic Claude, OpenAI ChatGPT or Google Gemini.</p>
+<ul>
+<li>Text is sent to the AI provider only when you click an AI button, and you see exactly what will be sent before you click Send.</li>
+<li>SF DevKit warns you if the text looks like it contains a session id, API key, token or password.</li>
+<li>The request goes directly from your browser to the provider. It does not pass through us.</li>
+<li>What the provider does with that text is governed by your agreement with them: <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://openai.com/policies/privacy-policy">OpenAI</a>, <a href="https://policies.google.com/privacy">Google</a>.</li>
+</ul>
+<p>If you never add a key, nothing is ever sent to any AI provider.</p>
+
+<h2>Bug reports and feedback</h2>
+<p>The Bug Report tool builds the report in your browser: screenshot, page details and errors. Nothing is sent anywhere. You copy or download the report yourself, can hide any detail, and can blur private data in the screenshot first.</p>
+<p>If you send us feedback or a bug report by email or the store page, we use it only to answer you and fix the problem, and we do not share it.</p>
+
+<h2>Browser permissions</h2>
+<table>
+<thead><tr><th>Permission</th><th>Why SF DevKit needs it</th></tr></thead>
+<tbody>
+<tr><td>Access to Salesforce sites (salesforce.com, force.com, salesforce-setup.com)</td><td>Call your org's APIs and add the Kit button and field API names on Salesforce pages</td></tr>
+<tr><td>Cookies</td><td>Read your existing Salesforce session for those sites only, so you need not log in again</td></tr>
+<tr><td>Active tab</td><td>Take a bug report screenshot of the Salesforce tab you are on, only when you ask</td></tr>
+<tr><td>Storage</td><td>Keep your settings on your device</td></tr>
+<tr><td>Alarms</td><td>Run a Quick Deploy you scheduled</td></tr>
+<tr><td>AI provider sites (optional)</td><td>Asked for only when you turn on AI, for the one provider you pick</td></tr>
+</tbody>
+</table>
+<p>SF DevKit does not ask for access to any other website.</p>
+
+<h2>Controls for organizations</h2>
+<p>Companies can set these through Chrome or Edge policy. Users cannot change them.</p>
+<table>
+<thead><tr><th>Policy</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><td><code>disableAI</code></td><td>Removes all AI features. Nothing can be sent to any AI provider.</td></tr>
+<tr><td><code>requireAIPreview</code></td><td>Users always see exactly what is sent to AI and must click Send.</td></tr>
+<tr><td><code>readOnlyProduction</code></td><td>Blocks every change in production orgs: data, deployments and anonymous Apex. Reading and check-only validation still work.</td></tr>
+<tr><td><code>nonProductionOnly</code></td><td>SF DevKit refuses production orgs entirely.</td></tr>
+<tr><td><code>allowedOrgIds</code></td><td>SF DevKit works only in the org IDs listed.</td></tr>
+</tbody>
+</table>
+<p>Users can also turn on a Production lock themselves. They can make the company policy stricter, never weaker.</p>
+<p>An organization's IT team can also allow or block the extension, or review each update before it reaches users, with the browser's standard extension policies.</p>
+
+<h2>Security</h2>
+<p>SF DevKit is built on Manifest V3 with a strict Content Security Policy. It loads no code from outside the extension and does not use <code>eval</code>. CSV and Excel exports are protected against formula injection.</p>
+
+<h2>Your rights and our commitments</h2>
+<ul>
+<li>We do not sell, rent or transfer user data to anyone.</li>
+<li>We do not use data for advertising, credit decisions or any purpose unrelated to SF DevKit's features.</li>
+<li>The use of information follows the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including its Limited Use requirements.</li>
+<li>SF DevKit is a tool for Salesforce professionals and is not directed at children under 13.</li>
+</ul>
+<p>Because we hold no data about you, there is nothing for us to access, correct or delete. Your local data is under your control (see Data stored on your device).</p>
+
+<h2>Changes to this policy</h2>
+<p>If this policy changes, the new version is posted here with a new "Last updated" date. A change that lets SF DevKit collect data would be announced in the store listing before it takes effect.</p>
+
+<h2>Contact</h2>
+<p>Questions about privacy: Ramki Soft Solutions, ramakrishnanayyanar@gmail.com</p>
+<p class="muted">SF DevKit is an independent tool and is not affiliated with or endorsed by Salesforce, Inc.</p>
+</body>
+</html>

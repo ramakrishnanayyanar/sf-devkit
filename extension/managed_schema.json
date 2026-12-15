@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "properties": {
+    "disableAI": {
+      "title": "Disable AI features",
+      "description": "When true, the AI Assistant and every AI button are removed and nothing can be sent to any AI provider.",
+      "type": "boolean"
+    },
+    "requireAIPreview": {
+      "title": "Always show the AI preview",
+      "description": "When true, users always see exactly what will be sent to the AI provider and must click Send. The 'Don't show this again' option is removed.",
+      "type": "boolean"
+    },
+    "readOnlyProduction": {
+      "title": "Read-only in production orgs",
+      "description": "When true, SF DevKit cannot change data, metadata or run anonymous Apex in production orgs. Reading, queries, exports and check-only validation still work. Sandboxes are not affected.",
+      "type": "boolean"
+    },
+    "nonProductionOnly": {
+      "title": "Work only in non-production orgs",
+      "description": "When true, SF DevKit refuses to connect to production orgs (no reads either). Sandboxes, scratch and developer orgs work as usual. Users cannot turn this off.",
+      "type": "boolean"
+    },
+    "allowedOrgIds": {
+      "title": "Allowed Salesforce org IDs",
+      "description": "When set, SF DevKit works only in these orgs (15 or 18 character Organization IDs starting with 00D). Every other org is refused.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
