@@ -7,6 +7,8 @@ authors:
     given-names: Ramakrishnan
     affiliation: Ramki Soft Solutions
 version: 2.8.18
+doi: 10.5281/zenodo.25227202
+date-released: 2026-12-15
 license: GPL-3.0-only
 repository-code: "https://github.com/ramakrishnanayyanar/sf-devkit"
 url: "https://chromewebstore.google.com/detail/sf-devkit-deployments-soq/jknfnlpmfigoalnicgdcdbigjmcbajmo"
