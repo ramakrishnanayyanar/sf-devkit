@@ -110,7 +110,7 @@ export function mount(root, ctx) {
       const m = el('m').value;
       const headers = el('hdr').value.split('\n').map((l) => l.split(':')).filter((p) => p.length > 1 && p[0].trim()).map(([k, ...v]) => [k.trim(), v.join(':').trim()]);
       const code = calloutApex(el('nc').value.trim(), { method: m, path: el('path').value.trim(), headers, body: el('body').value });
-      if (m !== 'GET' && !(await confirmWrite(conn, `Send a ${m} to ${el('nc').value.trim()}? It can change data in that system.`))) return;
+      if (m !== 'GET' && !(await confirmWrite(conn, `Send a ${m} to ${el('nc').value.trim()}? It can change data in that system.${conn.isProduction ? '\n\nThis is PRODUCTION: the call goes to the live system behind this Named Credential.' : ''}`, { typeName: true }))) return;
       out.innerHTML = spinner('Calling…');
       const res = await runApex(code, 'CALL_OUT', out);
       let pretty = res.body;

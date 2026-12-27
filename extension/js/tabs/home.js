@@ -68,6 +68,11 @@ export function mount(root, ctx) {
       cronBad ? card(`⏰ ${cronBad}`, 'scheduled job(s) in error or blocked', 'bad', '#jobs') : '',
       dep ? card(depOk ? '✓' : esc(dep.Status), `last deployment${dep.CompletedDate ? ` · ${esc(new Date(dep.CompletedDate).toLocaleDateString())}` : ''}`, depOk ? 'ok' : /Failed|Canceled/.test(dep.Status) ? 'bad' : '', '#deployments') : '',
     ].join('') || empty('Org health needs the View Setup permission.', '🩺');
+    // 📸 Org Backup reminder, when the user asked for one and the last snapshot is over 7 days old.
+    Promise.all([load('backupLast', {}), load('backupRemind', {})]).then(([last, remind]) => {
+      const t = last[conn.orgId] || 0;
+      if (remind[conn.orgId] && Date.now() - t > 7 * 864e5) el('health').insertAdjacentHTML('afterbegin', card('📸', t ? `last backup ${Math.floor((Date.now() - t) / 864e5)} days ago` : 'no backup yet', 'warn', '#backup'));
+    }).catch(() => {});
   });
 
   conn.query('SELECT Id, Name, Type FROM RecentlyViewed ORDER BY LastViewedDate DESC LIMIT 10').then((r) => {

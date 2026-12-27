@@ -42,7 +42,7 @@ export async function readZip(file) {
   return { entries, text, bytes };
 }
 
-const FOLDER_TYPES = {
+export const FOLDER_TYPES = {
   classes: 'ApexClass', triggers: 'ApexTrigger', pages: 'ApexPage', components: 'ApexComponent',
   lwc: 'LightningComponentBundle', aura: 'AuraDefinitionBundle', objects: 'CustomObject', flows: 'Flow',
   layouts: 'Layout', permissionsets: 'PermissionSet', profiles: 'Profile', staticresources: 'StaticResource',

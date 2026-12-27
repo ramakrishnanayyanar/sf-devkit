@@ -310,5 +310,8 @@ export function mount(root, ctx) {
     const list = await load('exportSaved', []); list.splice(+i, 1);
     await save('exportSaved', list); await drawSaved();
   }
-  return { destroy() { sgs.forEach((x) => x.detach()); } };
+  return {
+    destroy() { sgs.forEach((x) => x.detach()); },
+    receive({ query }) { if (query) { el('soql').value = query; el('soql').dispatchEvent(new Event('input', { bubbles: true })); } },
+  };
 }

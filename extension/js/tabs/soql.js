@@ -355,6 +355,7 @@ export function mount(root, ctx) {
       ctx.remember?.({ icon: '🔍', label: text.replace(/\s+/g, ' ').slice(0, 90), hint: 'SOQL', tab: 'soql', payload: { query: text, isTooling: tooling.checked } });
       const ms = Math.round(performance.now() - t0);
       addHistory(text, tooling.checked, res.totalSize, ms);
+      window.dispatchEvent(new CustomEvent('sfdk-win', { detail: 'query' }));
       { const hint = queryHint(text, res.totalSize, ms); if (hint) toast(`💡 ${hint}`, 'info'); }
       lastQuery = text;
       if (!res.records.length) {
@@ -1086,6 +1087,7 @@ export function mount(root, ctx) {
   refreshLists();
   return {
     receive({ query, isTooling, autorun }) {
+      if (q.value.trim() && q.value.trim() !== query.trim()) { qt.tabs[qt.cur].q = q.value; qt.tabs.push({ name: `Query ${qt.tabs.length + 1}`, q: '' }); switchTab(qt.tabs.length - 1); }
       q.value = query;
       tooling.checked = !!isTooling;
       allChk.checked = false;

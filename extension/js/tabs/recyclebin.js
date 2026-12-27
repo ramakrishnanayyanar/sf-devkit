@@ -2,7 +2,7 @@
 import { $, esc, spinner, errorBox, empty, table, toast, fmtDate, load, save, toCSV, download, stamp } from '../util.js';
 import { writeZip } from '../zip.js';
 import { confirmWrite } from '../guard.js';
-import { DEFAULT_OBJECTS, deletedRecords } from '../recycle.js';
+import { DEFAULT_OBJECTS, deletedRecords, restoreNotes } from '../recycle.js';
 
 export function mount(root, ctx) {
   const { conn } = ctx;
@@ -118,7 +118,12 @@ for (Database.EmptyRecycleBinResult x : rs) { if (!x.isSuccess()) System.debug(L
 
   async function restore() {
     const ids = [...picked];
-    if (!(await confirmWrite(conn, `Restore ${ids.length} record(s) from the Recycle Bin? Triggers and flows on undelete run as in Salesforce.`))) return;
+    const counts = {}; for (const r of rows) if (picked.has(r.id)) counts[r.object] = (counts[r.object] || 0) + 1;
+    el('st').textContent = 'Checking what a restore will run…';
+    const objs = Object.keys(counts).map((o) => `'${o.replace(/[^\w]/g, '')}'`).join(',');
+    const trig = objs ? await conn.query(`SELECT Name, TableEnumOrId, UsageAfterUndelete, Status FROM ApexTrigger WHERE TableEnumOrId IN (${objs})`).then((r) => r.records, () => []) : [];
+    el('st').textContent = '';
+    if (!(await confirmWrite(conn, `Restore ${ids.length} record(s) from the Recycle Bin?\n\n${restoreNotes(counts, trig)}`))) return;
     let ok = 0; const errs = [];
     for (let i = 0; i < ids.length; i += 200) {
       el('st').textContent = `Restoring ${Math.min(i + 200, ids.length)} of ${ids.length}…`;

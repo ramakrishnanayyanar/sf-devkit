@@ -67,3 +67,30 @@ export function zipDiff(a, b) {
 export function looksSecret(text) {
   return /\b(password|passwd|pwd|secret|client_?secret|api_?key|access_?token|token)\b\s*[:=]|\.setPassword\s*\(|Bearer\s+[\w.-]{20,}|\b00D\w{12,15}![\w.]{20,}/i.test(String(text || ''));
 }
+
+/** DEPLOYMENT.md for a finished deployment: where, who, when, what and the tests, to keep with the deployed package in Git. Pure. */
+export function deployRecordMd(d, { org = '', user = '', zipName = '' } = {}) {
+  const det = d.details || {};
+  const comps = [].concat(det.componentSuccesses || []).filter((c) => c.fullName && c.componentType && c.fullName !== 'package.xml');
+  const rtr = det.runTestResult || {};
+  const byType = {};
+  for (const c of comps) (byType[c.componentType] ||= []).push(`${c.fullName}${c.created === 'true' || c.created === true ? ' (new)' : ''}`);
+  const out = [`# Deployment ${d.id || ''}`, '', `- Org: ${org}`, `- By: ${user}`, `- Started: ${d.startDate || ''}`, `- Completed: ${d.completedDate || ''}`,
+    `- Status: ${d.status || ''}`, `- Package: ${zipName}`, `- Test level: ${d.runTestsEnabled === 'true' || d.runTestsEnabled === true ? 'tests run' : 'no tests'} (${d.numberTestsCompleted ?? 0} passed, ${d.numberTestErrors ?? 0} failed)`,
+    '', `## Components (${comps.length})`];
+  for (const t of Object.keys(byType).sort()) out.push('', `### ${t}`, ...byType[t].sort().map((n) => `- ${n}`));
+  const cov = [].concat(rtr.codeCoverage || []).filter((c) => c.name);
+  if (cov.length) {
+    out.push('', '## Code coverage');
+    for (const c of cov) { const n = +c.numLocations || 0; const u = +c.numLocationsNotCovered || 0; out.push(`- ${c.name}: ${n ? Math.round(((n - u) / n) * 100) : 100}%`); }
+  }
+  return out.join('\n') + '\n';
+}
+
+/** ⭐ Review ask: after 5 deploys or 10 queries (doubling, tripling… after each "Later"); never after Rate or "Don't ask". Pure. */
+export function reviewStep(s = {}, win) {
+  const n = { d: 0, q: 0, next: 1, done: false, ...s };
+  if (n.done) return { state: n, ask: false };
+  if (win === 'deploy') n.d++; else if (win === 'query') n.q++;
+  return { state: n, ask: n.d >= 5 * n.next || n.q >= 10 * n.next };
+}

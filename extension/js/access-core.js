@@ -687,3 +687,22 @@ export function buildReportHtml({ title, org, when, by, sections }) {
   <p class="meta">Permissions shown are profile, permission set and permission set group settings. Record sharing (OWD, roles, sharing rules) applies on top and is not included.</p>
   </body></html>`;
 }
+
+/** After a save: the changes the org does not show, read back into snaps ({psId: snapshot}). Salesforce can drop a change quietly
+ *  (a field permission without access to its object, a duplicate counted as done), so we check rather than trust the response. */
+export function unapplied(changes, snaps) {
+  const out = [];
+  for (const c of changes.system) { const s = snaps[c.psId]; if (s && s.system.has(c.perm) !== c.value) out.push(`${c.perm}: ${c.value ? 'on' : 'off'}`); }
+  for (const c of changes.objects) {
+    const s = snaps[c.psId]; if (!s) continue;
+    const now = { ...NO_OBJ(), ...(s.objects[c.sobject] || {}) };
+    const bad = OBJ_KEYS.filter((k) => !!now[k] !== !!c.after[k]);
+    if (bad.length) out.push(`${c.sobject}: ${bad.join(', ')}`);
+  }
+  for (const c of changes.fields) {
+    const s = snaps[c.psId]; if (!s) continue;
+    const now = s.fields[c.field] || {};
+    if (!!now.read !== c.after.read || !!now.edit !== c.after.edit) out.push(`${c.field}: ${c.after.edit ? 'Read + Edit' : c.after.read ? 'Read' : 'no access'}`);
+  }
+  return out;
+}

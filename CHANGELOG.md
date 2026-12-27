@@ -5,6 +5,13 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
+## 2.8.20 – 22 December 2026
+- **Added:** Deployed package download (zip + DEPLOYMENT.md), Push to Git and Deploy from Git (GitHub, metadata and SFDX source format), My Changes log, record-aware SOQL and Data Export, Org Backup reminder.
+- **Changed:** Org Compare deploy to production unlocks only after a successful validation; Recycle Bin restore confirm lists triggers and records.
+- **Fixed:** Permission Manager save with placeholder Ids; changes are read back after save.
+- **Security:** Optional host permission api.github.com, asked only when used. Write callouts in Template & Callout Tester ask for the org name.
+- Full notes: release-notes/SECURITY-RELEASE-2.8.20.md
+
 ## 2.8.19 – 19 December 2026
 - **Added:** Code Editor for life after the Developer Console: open resource, New…, go to definition, outline, format, run selection, code suggestions for Apex, LWC, Aura, Visualforce and CSS, LWC/VF preview, run one test method.
 - **Added:** Execute Anonymous: debug log returned with the run, run highlighted lines, snippets and history, AI fix next to errors.

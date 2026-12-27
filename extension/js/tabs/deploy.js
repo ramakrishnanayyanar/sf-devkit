@@ -1,7 +1,9 @@
 import { $, esc, arr, spinner, errorBox, statusBadge, bar, pct, fmtDuration, toast, table, modal, load, save, download, stamp } from '../util.js';
 import { diffLines } from '../diff.js';
 import { explainHtml } from '../explainer.js';
-import { analyzeDeployZip, base64ToBlob } from '../zip.js';
+import { analyzeDeployZip, base64ToBlob, readZip, writeZip } from '../zip.js';
+import { deployRecordMd } from '../more.js';
+import { openGitPush, openGitDeploy } from '../gitpush.js';
 import { parsePackageXml } from '../mdtypes.js';
 import { previewDeploy } from '../deploypreview.js';
 import { diffHtml } from '../diff.js';
@@ -54,6 +56,7 @@ export function mount(root, ctx) {
   const { conn } = ctx;
   const prod = conn.isProduction;
   let file = null;
+  const zipOf = new Map(); // deploy id -> the zip that was sent, for 📦 Deployed package
   let info = null;
   let timer = null;
 
@@ -65,6 +68,7 @@ export function mount(root, ctx) {
       <input type="file" accept=".zip" data-el="file" hidden>
       <div class="drop-in">📦 <b>Drop deployment .zip here</b> or click to choose<br><span class="muted">Same zip you use with Workbench / ANT / sf CLI (mdapi format)</span></div>
     </label>
+    <div class="toolbar"><span class="muted mini">or</span><button class="btn sm" data-a="fromgit" title="Build the deployment zip from a GitHub branch, whole folder or only what changed">🐙 Deploy from Git</button></div>
     <div data-el="progress"></div>
     <div data-el="summary"></div>
     <div class="form-grid" data-el="opts" hidden>
@@ -304,6 +308,7 @@ export function mount(root, ctx) {
     el('progress').innerHTML = spinner(checkOnly ? 'Starting validation…' : 'Starting deployment…');
     try {
       const r = await conn.deployZip(file, deployOptions);
+      zipOf.set(r.id, file);
       track(r.id);
     } catch (e) { el('progress').innerHTML = errorBox(e); }
   }
@@ -319,6 +324,7 @@ export function mount(root, ctx) {
         if (!DONE.test(d.status || '')) seenLive = true;
         else {
           clearInterval(timer);
+          if (seenLive && !d.checkOnly && d.status === 'Succeeded') window.dispatchEvent(new CustomEvent('sfdk-win', { detail: 'deploy' }));
           if (seenLive) doneAlert(d.status === 'Succeeded', `${d.checkOnly ? 'Validation' : 'Deploy'} ${d.status === 'Succeeded' ? 'passed' : (d.status || '').toLowerCase()}`);
         }
       } catch (e) { el('progress').innerHTML = errorBox(e); clearInterval(timer); }
@@ -366,6 +372,7 @@ export function mount(root, ctx) {
           <div class="actions">
             ${canQuick && !quickLeft(d.completedDate, Date.now()).expired ? '<button class="btn primary sm" data-a="quick">⚡ Quick Deploy</button><button class="btn sm" data-a="schedule">⏰ Schedule</button>' : ''}
             ${!DONE.test(d.status || '') ? '<button class="btn danger sm" data-a="cancel">Cancel</button>' : ''}
+            ${!d.checkOnly && d.status === 'Succeeded' && zipOf.has(id) ? '<button class="btn sm" data-a="pkg" title="The zip that was deployed (package.xml and all metadata) plus DEPLOYMENT.md, ready to commit to Git">📦 Deployed package</button><button class="btn sm" data-a="git" title="Commit the deployed package to a GitHub branch">🐙 Push to Git</button>' : ''}
             <button class="btn sm" data-a="open">Open full report</button>
           </div></div>
         <div class="prog"><span>Components ${esc(d.numberComponentsDeployed ?? 0)}/${esc(d.numberComponentsTotal ?? 0)}${d.numberComponentErrors ? ` · <b class="err-n">${d.numberComponentErrors} errors</b>` : ''}</span>${pbar(cPct)}</div>
@@ -416,6 +423,7 @@ export function mount(root, ctx) {
     const id = el('progress').dataset.id;
     switch (a.dataset.a) {
       case 'detect': detectTests(false); break;
+      case 'fromgit': openGitDeploy(conn, (f, notes) => { pick(f); if (notes.length) toast(notes.join(' · '), 'info'); }); break;
       case 'usetests': {
         const have = el('tests').value.split(/[,\s]+/).filter(Boolean);
         el('tests').value = [...new Set([...have, ...el('covcheck').dataset.tests.split(/,\s*/)])].join(', ');
@@ -424,6 +432,23 @@ export function mount(root, ctx) {
       case 'validate': start(true); break;
       case 'deploy': start(false); break;
       case 'open': ctx.go('deployments', { open: id }); break;
+      case 'git':
+      case 'pkg': {
+        try {
+          const src = zipOf.get(id); const z = await readZip(src);
+          const d = (await conn.deployDetail(id)).deployResult || {};
+          const files = [];
+          for (const e of z.entries) if (!e.name.endsWith('/')) files.push({ name: e.name, data: await z.bytes(e) });
+          const org = conn.org?.Name || conn.host;
+          const user = `${conn.user?.Name || ''} ${conn.user?.Username ? `(${conn.user.Username})` : ''}`.trim();
+          files.push({ name: 'DEPLOYMENT.md', data: deployRecordMd(d, { org: `${org} (${conn.host})`, user, zipName: src.name }) });
+          const n = [].concat(d.details?.componentSuccesses || []).filter((c) => c.componentType).length;
+          if (a.dataset.a === 'git') { await openGitPush(conn, { files, zipName: src.name, message: `Deploy ${id} to ${org} by ${conn.user?.Name || 'SF DevKit'}: ${n} component(s)` }); break; }
+          download(`deployed_${org.replace(/[^\w.-]+/g, '-')}_${stamp()}.zip`, writeZip(files), 'application/zip');
+          toast('Deployed package saved: unzip it into your repository and commit', 'ok');
+        } catch (err) { toast(err.message, 'bad'); }
+        break;
+      }
       case 'cancel':
         if (!confirm('Cancel this deployment?')) return;
         try { await conn.cancelDeploy(id); toast('Cancel requested', 'ok'); } catch (err) { toast(err.message, 'bad'); }
@@ -436,7 +461,7 @@ export function mount(root, ctx) {
         break;
       case 'quick':
         if (!(await confirmWrite(conn, `Quick deploy validation ${id} to ${conn.org?.Name || conn.host}${prod ? ' (PRODUCTION)' : ''}?`))) return;
-        try { const nid = await conn.quickDeploy(id); toast('Quick deploy started', 'ok'); track(nid); } catch (err) { toast(err.message, 'bad'); }
+        try { const nid = await conn.quickDeploy(id); if (zipOf.has(id)) zipOf.set(nid, zipOf.get(id)); toast('Quick deploy started', 'ok'); track(nid); } catch (err) { toast(err.message, 'bad'); }
         break;
       default:
     }

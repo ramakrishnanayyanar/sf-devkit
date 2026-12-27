@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SF DevKit - Deployments, SOQL & Apex Tools",
   "short_name": "SF DevKit",
-  "version": "2.8.19",
+  "version": "2.8.20",
   "description": "Salesforce dev toolkit: deployments, validate & quick deploy, org compare, SOQL, data import/export, Apex, AI fixes.",
   "permissions": [
     "cookies",
@@ -14,6 +14,9 @@
     "https://*.salesforce.com/*",
     "https://*.force.com/*",
     "https://*.salesforce-setup.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://api.github.com/*"
   ],
   "background": {
     "scripts": [

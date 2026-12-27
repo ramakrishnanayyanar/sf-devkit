@@ -89,7 +89,7 @@
       if ((orgs.sessions || []).some((x) => o.url && o.url.includes(x.host.split('.')[0]))) continue;
       items.push({ icon: '🔑', label: `Log in: ${o.name}`, sub: o.kind || 'Saved org', run: () => window.open(o.url, '_blank', 'noopener') });
     }
-    for (const [tab, icon, label] of TOOLS) items.push({ icon, label: `DevKit: ${label}`, run: () => openTool(tab) });
+    for (const [tab, icon, label] of TOOLS) items.push({ icon, label: `DevKit: ${label}`, run: () => openTool(tab, undefined, rec ? `${tab === 'soql' ? 'rec' : 'page'}:${rec.object}:${rec.id}` : undefined) });
     for (const [label, path] of setupPages || []) items.push({ icon: '⚙️', label: `Setup: ${label}`, run: (n) => go(lx(`/lightning/setup/${path}`), n) });
     return items;
   }

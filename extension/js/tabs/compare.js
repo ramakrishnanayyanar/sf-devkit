@@ -1,5 +1,7 @@
 import { $, esc, spinner, errorBox, empty, table, toCSV, download, stamp, modal, toast, copyText } from '../util.js';
-import { readZip, base64ToBlob, buildPackageXml } from '../zip.js';
+import { readZip, base64ToBlob, buildPackageXml, writeZip } from '../zip.js';
+import { deployRecordMd } from '../more.js';
+import { openGitPush } from '../gitpush.js';
 import { downloadXlsx } from '../xlsx.js';
 import { findSessions, SFConnection } from '../sf.js';
 import { diffHtml, diffLines } from '../diff.js';
@@ -368,9 +370,11 @@ export function mount(root, ctx) {
       const body = modal('🚀 Deploy from Org A to Org B', `<p>${sel.size} component(s) from <b>${esc(A().host)}</b> to <b>${esc(target.host)}</b>.</p>
         <label>Tests <select class="input" data-n="tl"><option value="NoTestRun">No tests (sandbox / dev only)</option><option value="RunLocalTests" ${target.isProduction ? 'selected' : ''}>Run local tests</option><option value="RunSpecifiedTests">Run specified tests</option></select></label>
         <label data-n="tbox" hidden>Test classes (comma separated) <input class="input" data-n="tests"></label>
-        <div class="toolbar"><span class="grow"></span><button class="btn" data-n="val">✔ Validate only</button><button class="btn primary" data-n="dep">🚀 Deploy</button></div><div data-n="res"></div>`, { wide: false });
+        <div class="toolbar"><span class="grow"></span><button class="btn" data-n="val">✔ Validate only</button><button class="btn primary" data-n="dep" ${target.isProduction ? 'disabled title="Production: validate first"' : ''}>🚀 Deploy</button></div>${target.isProduction ? '<p class="muted mini">Org B is production: ✔ Validate only must succeed here before 🚀 Deploy unlocks.</p>' : ''}<div data-n="res"></div>`, { wide: false });
+      let validated = false; // production: Deploy unlocks only after a successful validation of this same selection
       const g = (n) => body.querySelector(`[data-n="${n}"]`);
-      g('tl').onchange = () => { g('tbox').hidden = g('tl').value !== 'RunSpecifiedTests'; };
+      g('tl').onchange = () => { g('tbox').hidden = g('tl').value !== 'RunSpecifiedTests'; validated = false; g('dep').disabled = target.isProduction; };
+      g('tests').oninput = () => { validated = false; g('dep').disabled = target.isProduction; };
       const run = async (checkOnly) => {
         if (!checkOnly && !(await confirmWrite(target, `Deploy ${sel.size} component(s) to ${target.host}? This changes that org.`, { typeName: target.isProduction }))) return;
         g('val').disabled = g('dep').disabled = true;
@@ -389,8 +393,21 @@ export function mount(root, ctx) {
           }
           const fails = [].concat(d.details?.componentFailures || []); const tf = [].concat(d.details?.runTestResult?.failures || []);
           g('res').innerHTML = `<div class="${/^Succeeded$/.test(d.status) ? 'ok-box' : 'warn-box'}"><b>${esc(d.status || 'Timed out')}</b> ${checkOnly ? '(validation)' : ''}${fails.map((f) => `<div>❌ ${esc(f.componentType)} ${esc(f.fullName)}: ${esc(f.problem)}</div>`).join('')}${tf.map((f) => `<div>🧪 ${esc(f.name)}.${esc(f.methodName)}: ${esc(f.message)}</div>`).join('')}<div class="muted mini">See it in 📋 Deployments of Org B.</div></div>`;
+          if (checkOnly && d.status === 'Succeeded') validated = true;
+          if (!checkOnly && d.status === 'Succeeded') {
+            g('res').insertAdjacentHTML('beforeend', '<button class="btn sm" data-n="pkg">📦 Deployed package</button> <button class="btn sm" data-n="git">🐙 Push to Git</button>');
+            const pkgFiles = async () => {
+              const z = await readZip(file); const files = [];
+              for (const e of z.entries) if (!e.name.endsWith('/')) files.push({ name: e.name, data: await z.bytes(e) });
+              const full = (await target.deployDetail(id)).deployResult || d;
+              files.push({ name: 'DEPLOYMENT.md', data: deployRecordMd(full, { org: target.host, user: target.user?.Username || '', zipName: `from ${A().host}` }) });
+              return files;
+            };
+            g('pkg').onclick = async () => download(`deployed_${target.host.split('.')[0]}_${stamp()}.zip`, writeZip(await pkgFiles()), 'application/zip');
+            g('git').onclick = async () => openGitPush(target, { files: await pkgFiles(), zipName: `from ${A().host}`, message: `Deploy ${id} from ${A().host} to ${target.host}: ${sel.size} component(s)` });
+          }
         } catch (er) { g('res').innerHTML = errorBox(er); }
-        g('val').disabled = g('dep').disabled = false;
+        g('val').disabled = false; g('dep').disabled = target.isProduction && !validated;
       };
       g('val').onclick = () => run(true); g('dep').onclick = () => run(false);
       return;

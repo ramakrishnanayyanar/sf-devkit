@@ -15,3 +15,12 @@ export async function deletedRecords(conn, objects, { limit = 2000, onObject = (
   rows.sort((a, b) => String(b.when).localeCompare(String(a.when)));
   return { rows, failed };
 }
+
+/** What a restore will set off: active "after undelete" triggers on the objects, as lines for the confirm box. Pure. */
+export function restoreNotes(counts, triggers) {
+  const lines = Object.entries(counts).map(([o, n]) => `• ${n} ${o}`);
+  const t = triggers.filter((x) => x.UsageAfterUndelete && x.Status === 'Active');
+  lines.push('', t.length ? `Triggers that run on undelete:\n${t.map((x) => `• ${x.Name} (${x.TableEnumOrId})`).join('\n')}` : 'No active trigger runs on undelete for these objects.');
+  lines.push('Record-triggered flows do not run on undelete. Child records that were deleted together with a parent come back with it.');
+  return lines.join('\n');
+}

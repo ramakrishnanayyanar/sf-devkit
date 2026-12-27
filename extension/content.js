@@ -144,7 +144,12 @@
       const act = b.dataset.act;
       const id = recordIdFromUrl();
       toggle(false);
-      if (b.dataset.tab !== undefined) { send({ type: 'sfdk-open', from: location.hostname, tab: b.dataset.tab || undefined }); return; }
+      if (b.dataset.tab !== undefined) {
+        const o = (location.pathname.match(/\/lightning\/r\/([A-Za-z]\w*)\//) || [])[1];
+        const ro = o && !/^\w{15,18}$/.test(o) ? o : 'Record';
+        const arg = id ? `${['soql', 'export'].includes(b.dataset.tab) ? 'rec' : 'page'}:${ro}:${id}` : undefined; // SOQL/Export open with this record written
+        send({ type: 'sfdk-open', from: location.hostname, tab: b.dataset.tab || undefined, arg }); return;
+      }
       if (act === 'inspect') send({ type: 'sfdk-open', from: location.hostname, record: id });
       if (act === 'copyid' && id) navigator.clipboard.writeText(id).then(() => note(`Copied ${id}`));
       const obj = (location.pathname.match(/\/lightning\/r\/([A-Za-z]\w*)\//) || [])[1];

@@ -3,7 +3,7 @@
 import { $, esc, spinner, errorBox, empty, table, toast, debounce, modal } from '../util.js';
 import { clonePermissionSet } from '../psclone.js';
 import { confirmWrite } from '../guard.js';
-import { OBJ_PERMS, loadSets, loadSnapshots, applyObjDeps, applyFieldDeps, cloneSnaps, diffChanges, changeCount, saveChanges, insertCollection, apiName, setName, chunk, idList } from '../access-core.js';
+import { OBJ_PERMS, loadSets, loadSnapshots, applyObjDeps, applyFieldDeps, cloneSnaps, diffChanges, changeCount, saveChanges, unapplied, insertCollection, apiName, setName, chunk, idList } from '../access-core.js';
 import { setKind, editBlock, listItems, parseAccessMeta, accessMetaXml, setRecordType, isIp, ipNum } from '../permmgr-core.js';
 
 const SCOPES = [['all', 'All'], ['profile', 'Profiles'], ['ps', 'Permission Sets'], ['psg', 'Permission Set Groups'], ['cp', 'Custom Permissions']];
@@ -322,12 +322,19 @@ export function mountManager(pane, ctx) {
         if (okm) log.push('Record types / layouts / IP ranges saved');
         else errors.push({ item: 'Metadata (record types, layouts, IP ranges)', error: [...(res ? res.getElementsByTagNameNS('*', 'message') : [])].map((x) => x.textContent).join('; ') || 'Failed' });
       }
+      if (changeCount(changes)) { // read back: report what Salesforce did not keep
+        const objs = [...new Set([...changes.objects, ...changes.fields].map((c) => c.sobject))];
+        const ids = [...new Set([...changes.system, ...changes.objects, ...changes.fields].map((c) => c.psId))];
+        const { snaps } = await loadSnapshots(conn, ids, { categories: objs.length ? ['system', 'objects', 'fields'] : ['system'], objects: objs });
+        const told = new Set(errors.map((e) => String(e.item)));
+        unapplied(changes, snaps).filter((item) => !told.has(item.split(':')[0])).forEach((item) => errors.push({ item, error: 'Not in the org after saving: Salesforce did not keep this change (for a field, check the object access).' }));
+      }
     } catch (e) { errors.push({ item: 'Save', error: e.message }); }
     // Reload what the org now has.
     snap = null; meta = null; metaOrig = null; setupPend = { add: new Map(), del: new Set() };
     editing = !!errors.length; // keep editing open when something failed, so the user can fix and retry
     drawDetail();
-    const msg = `<div class="${errors.length ? 'error-box' : 'ok-box'}">${errors.length ? `⚠️ Saved with ${errors.length} error(s). Everything else was saved.` : '✅ All changes saved.'} ${esc(log.join(' · '))}</div>${errors.length ? table([{ key: 'item', label: 'Change' }, { key: 'error', label: 'Error' }], errors) : ''}`;
+    const msg = `<div class="${errors.length ? 'error-box' : 'ok-box'}">${errors.length ? `⚠️ Saved with ${errors.length} problem(s). Everything else was saved and checked.` : '✅ All changes saved.'} ${esc(log.join(' · '))}</div>${errors.length ? table([{ key: 'item', label: 'Change' }, { key: 'error', label: 'Error' }], errors) : ''}`;
     setTimeout(() => { const b = el('body'); if (b) b.insertAdjacentHTML('afterbegin', msg); }, 50);
   }
 

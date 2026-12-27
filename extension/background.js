@@ -65,7 +65,9 @@ chrome.action.onClicked.addListener((tab) => {
     if (SF_PAGE_HOST_RE.test(u.hostname)) from = u.hostname;
   } catch (e) { /* not a normal URL */ }
   chrome.action.setBadgeText({ text: '' });
-  openApp(from, null, (tab.index ?? 0) + 1);
+  // On a record page, the app remembers the record, so SOQL and Data Export open with it already written.
+  const rec = from && /\/lightning\/r\/(\w+)\/([a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?)\//.exec(new URL(tab.url).pathname);
+  openApp(from, null, (tab.index ?? 0) + 1, undefined, rec ? `page:${/^\w{15,18}$/.test(rec[1]) && /\d/.test(rec[1]) ? 'Record' : rec[1]}:${rec[2]}` : undefined);
 });
 
 // ---------- bug report: screenshot + page details, handed to the Bug Report tab ----------

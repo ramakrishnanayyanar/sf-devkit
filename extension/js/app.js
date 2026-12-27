@@ -50,6 +50,7 @@ const TABS = [
   { id: 'files', label: 'Files & Attachments', icon: '📎', load: () => import('./tabs/files.js'), group: 'data', keys: 'files attachments download upload contentversion documents zip' },
   { id: 'dataimport', label: 'Data Import', icon: '📥', load: () => import('./tabs/dataimport.js'), group: 'data', keys: 'csv insert update upsert delete load' },
   { id: 'multiload', label: 'Multi-Object Load', icon: '🗂️', load: () => import('./tabs/multiload.js'), group: 'data', keys: 'excel workbook sheets related records parent child load insert accounts contacts reference' },
+  { id: 'changes', label: 'My Changes', icon: '📒', load: () => import('./tabs/changes.js'), group: 'org', offline: true, keys: 'my changes log history audit what did devkit change approved writes' },
   { id: 'backup', label: 'Org Backup', icon: '📸', load: () => import('./tabs/backup.js'), group: 'org', keys: 'backup snapshot metadata zip compare what changed history weekly' },
   { id: 'health', label: 'Org Health', icon: '🩺', load: () => import('./tabs/health.js'), group: 'org', keys: 'health score audit limits security risk admins best practice check' },
   { id: 'orgs', label: 'Org Switcher', icon: '🔀', load: () => import('./tabs/orgs.js'), group: 'org', keys: 'switch org login bookmark sandbox production colour color session' },
@@ -104,7 +105,7 @@ const GROUPS = [
 ];
 const groupLabel = (id) => (GROUPS.find((g) => g.id === id) || { label: id }).label;
 
-const state = { sessions: [], conn: null, active: null, mounted: {}, loading: {} };
+const state = { sessions: [], conn: null, active: null, mounted: {}, loading: {}, prefilled: new Set(), pageRecord: null };
 const nav = $('#nav');
 const panes = $('#panes');
 const orgSelect = $('#orgSelect');
@@ -292,6 +293,16 @@ const ctx = {
   },
 };
 
+/** SOQL for the record the app was opened from. */
+const recordQuery = (r) => `SELECT FIELDS(ALL) FROM ${r.object} WHERE Id = '${r.id}' LIMIT 1`;
+/** First time SOQL or Data Export opens after coming from a record page: write that record's query in (not run). */
+async function prefillRecord(id) {
+  if (!state.pageRecord || state.prefilled.has(id)) return;
+  state.prefilled.add(id);
+  await state.loading[id];
+  ctx.go(id, { query: recordQuery(state.pageRecord) });
+}
+
 function show(tabId) {
   const tab = TABS.find((t) => t.id === tabId) || TABS[0];
   state.active = tab.id;
@@ -316,6 +327,7 @@ function show(tabId) {
         try { state.mounted[tab.id] = mod.mount(pane, ctx) || {}; } catch (e) { pane.innerHTML = errorBox(e); }
       }).catch((e) => { pane.innerHTML = errorBox(e); }).finally(() => { delete state.loading[tab.id]; });
     }
+    if (['soql', 'export'].includes(tab.id)) prefillRecord(tab.id);
     return state.loading[tab.id];
   }
 }
@@ -454,11 +466,15 @@ async function connect(session) {
   const arg = params.get('arg');
   if (arg && state.conn) {
     params.delete('arg');
-    const rec = arg.match(/^rec:(\w+):([a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?)$/); // from the on-page menu: rec:Object:Id
+    const rec = arg.match(/^(rec|page):(\w+):([a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?)$/)?.slice(1); // from the page: rec|page:Object:Id
+    const kind = rec?.[0]; if (rec) rec[0] = 'rec'; // rec[1] object, rec[2] Id, as before
     if (rec && rec[1] === 'Record') { // console tab URLs carry only the Id
       try { rec[1] = (await state.conn.describeGlobal()).sobjects.find((o) => o.keyPrefix && rec[2].startsWith(o.keyPrefix))?.name || 'Record'; } catch (e) { /* keep */ }
     }
-    if (rec && state.active === 'soql') ctx.go('soql', { query: `SELECT FIELDS(ALL) FROM ${rec[1]} WHERE Id = '${rec[2]}' LIMIT 1`, autorun: true });
+    if (rec && rec[1] !== 'Record') state.pageRecord = { object: rec[1], id: rec[2] }; // so SOQL / Data Export opened later start with this record
+    if (kind === 'page') { if (['soql', 'export'].includes(state.active)) prefillRecord(state.active); }
+    else if (rec && state.active === 'soql' && state.pageRecord) { state.prefilled.add('soql'); ctx.go('soql', { query: recordQuery(state.pageRecord), autorun: true }); }
+    else if (rec && state.active === 'export' && state.pageRecord) { state.prefilled.add('export'); ctx.go('export', { query: recordQuery(state.pageRecord) }); }
     else if (rec && state.active === 'pageexplorer') ctx.go('pageexplorer', { object: rec[1], recordId: rec[2] });
     else if (rec && state.active === 'perms') ctx.go('perms', { recordId: rec[2], userId: state.conn.user?.Id, autorun: true }); // start with the logged-in user
     else ctx.go(state.active, { arg });
@@ -928,6 +944,7 @@ const TOUR = [
   ['🗂 Tools are grouped', 'The menu on the left has groups: Build, Debug & Quality, Release, Data & Schema, Security & Access and Org. Click a group name to open or close it, and the ☆ next to a tool to pin it to Favourites.'],
   ['🔎 Find anything fast', 'Press <kbd>Ctrl K</kbd> here to jump to any tool or to an Apex class, trigger, LWC, flow or object by name, or paste a record Id, a SELECT query or a /services/ path.'],
   ['⚡ On every Salesforce page', 'Press <kbd>Ctrl Shift K</kbd> (<kbd>⌘ ⇧ K</kbd> on Mac) on any Salesforce page: search objects, classes, flows and records, switch org on the same page, show field API names, inspect LWCs, or clear the Lightning cache.'],
+  ['🆕 New in 2.8.19', 'Tap a name to try it. <a href="#" data-go="codeedit">✏️ Code Editor</a> for life after the Developer Console: open any file (Ctrl/⌘+Shift+O), New…, go to definition, code suggestions, run one test, LWC/VF preview · <a href="#" data-go="apex">⚡ Execute Anonymous</a>: run the highlighted lines, snippets and history · <a href="#" data-go="logs">📜 Debug Logs</a>: new trace flag, 🔴 Live, ⏯ step through a log · <a href="#" data-go="recyclebin">♻️ Recycle Bin</a>: restore, export, empty · <a href="#" data-go="backup">📸 Org Backup</a>: snapshot and compare · <a href="#" data-go="unused">🧹 Unused Code</a> · <a href="#" data-go="tester">📧 Template &amp; Callout Tester</a> · 👥 Clone user and ⧉ clone permission set.'],
   ['🆕 New in 2.8.18', '<b>Styles</b>: 🎨 picks one of 22 looks (or Auto by org: Production, Sandbox and Developer look different) · <b>AI runs only in your org</b> (its own Agentforce, no API keys) with 📈 Agentforce Usage · <b>Agentforce Tester</b>: chat with an agent and run test cases · <b>Flow Visualizer</b>: flow types at a glance and ▶ Debug with inputs like Flow Builder, also for screen flows (path drawn live), with saved test cases · <b>Deploy</b>: risk score and a rollback zip before you deploy · <b>Code</b>: find and replace across Apex · <b>Org Compare</b>: drift score · ⌨️ your own Alt+1…9 tool shortcuts (press ?).'],
   ['🆕 New in 2.8', 'Bug Report: Alt+Shift+B on any Salesforce page gives a screenshot plus org, user, profile, record, page errors and the latest debug log, ready for Jira, Slack or email · Test Data Generator for sandboxes · Page speed check and Walkthrough guides from the Ctrl+Shift+K navigator · Data Import switches to Update when your data has Ids and groups errors by cause.'],
   ['🆕 New in 2.6', 'Data Import: paste from Excel, the object and Id column are found for you, each row gets __Status / __Id / __Action / __Errors, Copy (Excel) back, Retry failed, Undelete, assignment and duplicate rules · Package Builder in 4 columns with Retrieve to a deployable zip · Schema Studio shows only the objects you pick, parent to child · Prompt templates load their inputs like Prompt Builder, with record search · SOQL query tabs, SOSL (FIND) and Format.'],
@@ -939,11 +956,31 @@ function showTour(step = 0) {
     <div class="toolbar"><button class="btn ghost" data-close>Skip</button><span class="grow"></span>
       ${step ? '<button class="btn" data-prev>‹ Back</button>' : ''}
       <button class="btn primary" data-next>${step === TOUR.length - 1 ? 'Done' : 'Next ›'}</button></div>`, { wide: false });
+  body.addEventListener('click', (e) => { const g = e.target.closest('[data-go]'); if (!g) return; e.preventDefault(); body.closest('.modal').remove(); show(g.dataset.go); });
   body.querySelector('[data-next]').addEventListener('click', () => { body.closest('.modal').remove(); if (step < TOUR.length - 1) showTour(step + 1); });
   const prev = body.querySelector('[data-prev]');
   if (prev) prev.addEventListener('click', () => { body.closest('.modal').remove(); showTour(step - 1); });
 }
 $('#tourBtn').addEventListener('click', () => showTour(0));
+// ⭐ Ask once for a review after real use (5 deploys or 10 queries); "Later" asks again much later, never after Rate or "Don't ask".
+import('./more.js').then(({ reviewStep }) => window.addEventListener('sfdk-win', async (e) => {
+  const { reviewAsk } = await chrome.storage.local.get('reviewAsk').catch(() => ({}));
+  const { state: s, ask } = reviewStep(reviewAsk, e.detail);
+  await chrome.storage.local.set({ reviewAsk: s }).catch(() => {});
+  if (!ask || document.querySelector('.review-ask')) return;
+  const box = document.createElement('div');
+  box.className = 'review-ask card';
+  box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:50;max-width:340px;box-shadow:0 6px 24px rgba(0,0,0,.18)';
+  box.innerHTML = `<b>⭐ Is SF DevKit saving you time?</b><p class="muted" style="margin:6px 0">A one-line review on the ${esc(BROWSER === 'Firefox' ? 'Firefox Add-ons' : BROWSER === 'Edge' ? 'Edge Add-ons' : 'Chrome Web Store')} page helps other Salesforce people find it. It stays free.</p>
+    <div class="toolbar"><a class="btn primary sm" data-r="rate" href="${esc(rateUrl)}" target="_blank" rel="noopener">⭐ Rate</a><button class="btn sm" data-r="later">Later</button><button class="btn sm" data-r="never">Don't ask again</button></div>`;
+  box.addEventListener('click', async (ev) => {
+    const r = ev.target.closest('[data-r]')?.dataset.r; if (!r) return;
+    await chrome.storage.local.set({ reviewAsk: r === 'later' ? { ...s, next: s.next + 1 } : { ...s, done: true } }).catch(() => {});
+    box.remove();
+  });
+  document.body.appendChild(box);
+}));
+
 document.querySelectorAll('[data-store-link]').forEach((x) => { x.href = x.dataset.storeLink === 'reviews' ? rateUrl : `${REPO}/issues`; });
 load('tourSeen', '').then((seen) => {
   const v = chrome.runtime.getManifest().version;
