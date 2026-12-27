@@ -11,8 +11,15 @@ export function usedPct(l) {
   return Math.round(((l.Max - l.Remaining) / l.Max) * 100);
 }
 /** The tools to show as tiles: favourites first, then most used, then starters. Pure. */
-export function pickTools(tabs, { favs = [], usage = {} } = {}, n = 8) {
-  const ids = [...favs, ...Object.entries(usage).sort((a, b) => b[1] - a[1]).map(([id]) => id), ...STARTERS];
+/** 🎯 Starting tools per role, for people who have not used many tools yet. */
+export const ROLE_STARTERS = {
+  admin: ['access', 'users', 'bulkassign', 'export', 'dataimport', 'recyclebin', 'objects', 'loginhistory', 'health', 'record'],
+  dev: ['codeedit', 'soql', 'apex', 'logs', 'testrunner', 'deploy', 'lwcpreview', 'explainer', 'codescan', 'compare'],
+  release: ['deploy', 'deployments', 'compare', 'pkgbuilder', 'testrunner', 'coverage', 'backup', 'releasenotes', 'changes', 'audit'],
+};
+
+export function pickTools(tabs, { favs = [], usage = {} } = {}, n = 8, role = '') {
+  const ids = [...favs, ...Object.entries(usage).sort((a, b) => b[1] - a[1]).slice(0, role && Object.keys(usage).length < n ? 3 : undefined).map(([id]) => id), ...(ROLE_STARTERS[role] || []), ...STARTERS];
   const out = [];
   for (const id of ids) {
     const t = tabs.find((x) => x.id === id);
@@ -24,7 +31,7 @@ export function pickTools(tabs, { favs = [], usage = {} } = {}, n = 8) {
 
 export function mount(root, ctx) {
   const { conn } = ctx;
-  const tools = pickTools(ctx.tabs, ctx.navPrefs);
+  let role = '';
   const hour = new Date().getHours();
   const hi = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const kind = { sbx: 'Sandbox', dev: 'Developer org', prod: 'Production' }[conn.envKind] || '';
@@ -33,13 +40,27 @@ export function mount(root, ctx) {
       <p class="sub">${esc(conn.org?.Name || conn.host)} · <span class="env ${esc(conn.envKind)}">${esc(kind)}</span>${conn.org?.OrganizationType ? ` · ${esc(conn.org.OrganizationType)}` : ''} · API v${esc(conn.apiVersion)}</p></div>
     <div class="cards home-cards" data-el="health">${spinner('Checking org health…')}</div>
     <div class="home-grid">
-      <section class="card"><h3>Your tools</h3><div class="tool-tiles">${tools.map((t) => `<a class="tool-tile" href="#${t.id}"><span class="ico">${t.icon}</span>${esc(t.label)}</a>`).join('')}</div>
+      <section class="card"><h3>Your tools</h3>
+        <div class="toolbar mini" data-el="roles"><span class="muted">I mostly work as:</span>${[['admin', '🛠 Admin'], ['dev', '💻 Developer'], ['release', '🚀 Release manager']].map(([k, l]) => `<button class="btn sm" data-role="${k}">${l}</button>`).join('')}</div>
+        <div class="tool-tiles" data-el="tiles"></div>
         <div class="note">Tip: ☆ a tool in the menu to pin it here. Press <kbd>?</kbd> for keyboard shortcuts.</div></section>
       <section class="card"><h3>Recently viewed in Salesforce</h3><div data-el="recent">${spinner()}</div></section>
       <section class="card"><h3>🚀 Salesforce release</h3><div data-el="rel">${spinner()}</div></section>
       <section class="card"><h3>♻️ Recycle Bin <a class="mini" href="#recyclebin" style="font-weight:400;margin-left:8px">Open →</a></h3><div data-el="bin">${spinner()}</div></section>
     </div>`;
   const el = (n) => root.querySelector(`[data-el="${n}"]`);
+  const drawTiles = () => {
+    el('tiles').innerHTML = pickTools(ctx.tabs, ctx.navPrefs, 8, role).map((t) => `<a class="tool-tile" href="#${t.id}"><span class="ico">${t.icon}</span>${esc(t.label)}</a>`).join('');
+    el('roles').querySelectorAll('[data-role]').forEach((b) => b.classList.toggle('primary', b.dataset.role === role));
+  };
+  drawTiles();
+  load('homeRole', '').then((r) => { role = r || ''; drawTiles(); }).catch(() => {});
+  el('roles').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-role]'); if (!b) return;
+    role = role === b.dataset.role ? '' : b.dataset.role;
+    chrome.storage.local.set({ homeRole: role }).catch(() => {});
+    drawTiles();
+  });
 
   const card = (v, l, cls = '', href = '') => `<${href ? `a href="${href}"` : 'div'} class="card ${cls}"><div class="v">${v}</div><div class="l">${l}</div></${href ? 'a' : 'div'}>`;
   const level = (p) => (p == null ? '' : p >= 90 ? 'bad' : p >= 75 ? 'warn' : 'ok');
@@ -89,7 +110,7 @@ export function mount(root, ctx) {
     el('rel').innerHTML = cur ? `<div style="font-size:1.4em;font-weight:700">${esc(cur.name)}</div>
       <div class="muted">This org (API v${esc(conn.apiVersion)}${inst ? `, instance ${esc(inst)}` : ''})</div>
       <p style="margin:10px 0 4px">Next: <b>${esc(nx.name)}</b>, usually in production in <b>${esc(nx.usual)}</b>. ${sbx ? 'Sandboxes on a preview instance get it about a month earlier.' : 'Preview sandboxes get it about a month earlier: test there first.'}</p>
-      <div class="toolbar"><a class="btn sm" target="_blank" rel="noopener" href="${esc(RELEASE_NOTES_URL)}">📖 Release notes ↗</a><a class="btn sm" target="_blank" rel="noopener" href="${esc(trustUrl(inst))}" title="Exact upgrade dates and maintenance for this org's instance">📅 Dates for ${esc(inst || 'your instance')} ↗</a></div>`
+      <div class="toolbar"><a class="btn sm" target="_blank" rel="noopener" href="${esc(RELEASE_NOTES_URL)}">📖 Release notes ↗</a><a class="btn sm" target="_blank" rel="noopener" href="${esc(trustUrl(inst))}" title="Exact upgrade dates and maintenance for this org's instance">📅 Dates for ${esc(inst || 'your instance')} ↗</a><a class="btn sm" target="_blank" rel="noopener" href="${esc(`${conn.lightningUrl}/lightning/setup/ReleaseUpdates/home`)}">🔔 Release Updates ↗</a><a class="btn sm" href="#retire">🛎 Retirement Radar</a></div>`
       : empty('Could not tell the release.');
   })();
   // Latest deleted records, from the objects picked in the Recycle Bin tool.

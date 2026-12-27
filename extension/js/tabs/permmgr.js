@@ -3,7 +3,7 @@
 import { $, esc, spinner, errorBox, empty, table, toast, debounce, modal } from '../util.js';
 import { clonePermissionSet } from '../psclone.js';
 import { confirmWrite } from '../guard.js';
-import { OBJ_PERMS, loadSets, loadSnapshots, applyObjDeps, applyFieldDeps, cloneSnaps, diffChanges, changeCount, saveChanges, unapplied, insertCollection, apiName, setName, chunk, idList } from '../access-core.js';
+import { OBJ_PERMS, loadSets, loadSnapshots, applyObjDeps, applyFieldDeps, cloneSnaps, diffChanges, changeCount, saveChanges, unapplied, undoChanges, insertCollection, apiName, setName, chunk, idList } from '../access-core.js';
 import { setKind, editBlock, listItems, parseAccessMeta, accessMetaXml, setRecordType, isIp, ipNum } from '../permmgr-core.js';
 
 const SCOPES = [['all', 'All'], ['profile', 'Profiles'], ['ps', 'Permission Sets'], ['psg', 'Permission Set Groups'], ['cp', 'Custom Permissions']];
@@ -64,6 +64,7 @@ export function mountManager(pane, ctx) {
   }
 
   // ---------- pending changes ----------
+  let lastUndo = null;
   const sysChanges = () => (snap && editing ? diffChanges(snap.orig, snap.edit, [sel.psId]) : { system: [], objects: [], fields: [] });
   function metaChanges() {
     if (!meta || !metaOrig) return { rts: [], layouts: [], ip: false };
@@ -304,6 +305,8 @@ export function mountManager(pane, ctx) {
     if (!(await confirm2(`Save ${n} change(s) to ${sel.label}?\n\n• ${lines.join('\n• ')}`))) return;
     el('body').innerHTML = spinner('Saving…');
     const log = []; const errors = [];
+    // ↩ Undo keeps what the permissions were before this save (system, object and field permissions).
+    lastUndo = changeCount(changes) ? { changes, orig: snap.orig, psId: sel.psId, label: sel.label, objs: [...new Set([...changes.objects, ...changes.fields].map((c) => c.sobject))] } : null;
     try {
       if (changeCount(changes)) { const r = await saveChanges(conn, changes, setsById, (t) => log.push(t)); r.errors.forEach((e) => errors.push({ item: e.item, error: e.error })); }
       if (setupPend.add.size) { const r = await insertCollection(conn, 'SetupEntityAccess', [...setupPend.add.values()].map((x) => ({ ParentId: sel.psId, SetupEntityId: x.id }))); log.push(`Access added: ${r.ok}`); r.errors.forEach((e) => errors.push({ item: `Add ${e.record.SetupEntityId}`, error: e.error })); }
@@ -334,7 +337,23 @@ export function mountManager(pane, ctx) {
     snap = null; meta = null; metaOrig = null; setupPend = { add: new Map(), del: new Set() };
     editing = !!errors.length; // keep editing open when something failed, so the user can fix and retry
     drawDetail();
-    const msg = `<div class="${errors.length ? 'error-box' : 'ok-box'}">${errors.length ? `⚠️ Saved with ${errors.length} problem(s). Everything else was saved and checked.` : '✅ All changes saved.'} ${esc(log.join(' · '))}</div>${errors.length ? table([{ key: 'item', label: 'Change' }, { key: 'error', label: 'Error' }], errors) : ''}`;
+    const msg = `<div class="${errors.length ? 'error-box' : 'ok-box'}">${errors.length ? `⚠️ Saved with ${errors.length} problem(s). Everything else was saved and checked.` : '✅ All changes saved.'} ${esc(log.join(' · '))}${lastUndo ? ' <button class="btn sm" data-undo>↩ Undo these permission changes</button>' : ''}</div>${errors.length ? table([{ key: 'item', label: 'Change' }, { key: 'error', label: 'Error' }], errors) : ''}`;
+    setTimeout(() => { const b = el('body'); if (b) b.insertAdjacentHTML('afterbegin', msg); }, 50);
+  }
+
+  async function undoLast() {
+    const u = lastUndo; if (!u || u.psId !== sel?.psId) return;
+    if (!(await confirm2(`Undo the last save on ${u.label}? The system, object and field permissions you changed go back to what they were before.`))) return;
+    el('body').innerHTML = spinner('Undoing…');
+    let msg;
+    try {
+      const { snaps: now } = await loadSnapshots(conn, [u.psId], { categories: u.objs.length ? ['system', 'objects', 'fields'] : ['system'], objects: u.objs });
+      const back = undoChanges(u.changes, now, u.orig, [u.psId]);
+      const r = changeCount(back) ? await saveChanges(conn, back, setsById) : { errors: [] };
+      lastUndo = null;
+      msg = r.errors.length ? `<div class="error-box">⚠️ Undo finished with ${r.errors.length} problem(s).</div>${table([{ key: 'item', label: 'Change' }, { key: 'error', label: 'Error' }], r.errors)}` : `<div class="ok-box">↩ Undone: ${changeCount(back)} permission change(s) put back.</div>`;
+    } catch (err) { msg = `<div class="error-box">${esc(err.message)}</div>`; }
+    snap = null; editing = false; drawDetail();
     setTimeout(() => { const b = el('body'); if (b) b.insertAdjacentHTML('afterbegin', msg); }, 50);
   }
 
@@ -508,6 +527,7 @@ export function mountManager(pane, ctx) {
   // ---------- events ----------
   pane.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-undo]') && lastUndo) { undoLast(); return; }
     const sc = t.closest('[data-scope]');
     if (sc) { scope = sc.dataset.scope; pane.querySelectorAll('[data-scope]').forEach((b) => b.classList.toggle('primary', b === sc)); drawList(); return; }
     const pk = t.closest('[data-pick]');

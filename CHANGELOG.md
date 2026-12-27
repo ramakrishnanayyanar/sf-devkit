@@ -5,6 +5,15 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
+## 2.8.21 – Unreleased
+- **Added:** Sharing Settings: edit org-wide defaults; create, edit and delete sharing rules. Access Trace explains why a user can see a record.
+- **Added:** Retirement Radar (read-only scan of features Salesforce is retiring). Duplicate merge shows related records and works on custom objects (children moved, all-or-nothing batch).
+- **Added:** Git pull/merge requests, GitLab, optional delete of components removed in Git. Undo for Permission Manager and Bulk Assign. Role picker on Home. Delete old debug logs.
+- **Changed:** Object describes cached for 30 minutes; session refresh and one retry on 401.
+- **Fixed:** Help paragraphs breaking into columns.
+- **Security:** Optional host permission gitlab.com, asked only when used. Every write still asks for confirmation (org name in production).
+- Full notes: release-notes/SECURITY-RELEASE-2.8.21.md
+
 ## 2.8.20 – 22 December 2026
 - **Added:** Deployed package download (zip + DEPLOYMENT.md), Push to Git and Deploy from Git (GitHub, metadata and SFDX source format), My Changes log, record-aware SOQL and Data Export, Org Backup reminder.
 - **Changed:** Org Compare deploy to production unlocks only after a successful validation; Recycle Bin restore confirm lists triggers and records.

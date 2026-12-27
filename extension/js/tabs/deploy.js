@@ -69,6 +69,7 @@ export function mount(root, ctx) {
       <div class="drop-in">📦 <b>Drop deployment .zip here</b> or click to choose<br><span class="muted">Same zip you use with Workbench / ANT / sf CLI (mdapi format)</span></div>
     </label>
     <div class="toolbar"><span class="muted mini">or</span><button class="btn sm" data-a="fromgit" title="Build the deployment zip from a GitHub branch, whole folder or only what changed">🐙 Deploy from Git</button></div>
+    <div data-el="gitnotes"></div>
     <div data-el="progress"></div>
     <div data-el="summary"></div>
     <div class="form-grid" data-el="opts" hidden>
@@ -177,9 +178,9 @@ export function mount(root, ctx) {
     { key: 'pct', label: 'Coverage now', render: (r) => (r.pct == null ? '<span class="muted">—</span>' : `<span class="badge ${r.pct >= 75 ? 'ok' : 'bad'}">${r.pct}%</span>`) },
     { key: 'tests', label: 'Tests that cover it today', render: (r) => (r.tests.length ? esc(r.tests.join(', ')) : `<span class="err-n">${r.status === 'New' ? 'New code: add a test for it' : 'No test covers it'}</span>`) }], rows)}
         ${allTests.length ? `<div class="toolbar"><button class="btn sm" data-a="usetests">Use these ${allTests.length} test(s)</button><span class="muted mini">${esc(allTests.join(', '))}</span></div>` : ''}
-        <p class="muted mini">Coverage is from the last test run in this org, for the version there now. Your new code can change it.</p>`;
+        <p class="muted" style="font-size:12px">Coverage is from the last test run in this org, for the version there now. Your new code can change it.</p>`;
       box.dataset.tests = allTests.join(', ');
-    } catch (e) { box.innerHTML = `<p class="muted mini">Coverage could not be read: ${esc(e.message)}</p>`; }
+    } catch (e) { box.innerHTML = `<p class="muted" style="font-size:12px">Coverage could not be read: ${esc(e.message)}</p>`; }
   }
 
   // Pre-deploy code check: the Code Analyzer's Apex rules on the classes and triggers in the zip. A warning, not a block.
@@ -404,7 +405,7 @@ export function mount(root, ctx) {
       const code = body ? `${chg ? `<p class="mini">✏️ You changed or added <b>${chg.size}</b> line(s)${chgUnc.length ? `; <b class="err-n">${chgUnc.length} of your executable changed lines are not covered</b>: ${esc(ranges(chgUnc))}` : '; all of the executable ones are covered ✅'}.</p>` : ''}
         <label class="chk mini"><input type="checkbox" data-onlyunc> Show only uncovered lines</label>
         <pre class="cov-src">${linesWithState(body, { covered: new Set(), uncovered: new Set(r.uncovered) }).map((l) => `<div class="cl ${l.state}${chg && chg.has(l.n) ? ' chg' : ''}"${chg && chg.has(l.n) ? ' title="Changed in this deploy"' : ''}><span class="ln">${l.n}</span><span class="lt">${esc(l.text) || ' '}</span></div>`).join('')}</pre>`
-        : '<p class="muted mini">The code is not in this deploy, so only the line numbers are shown (they refer to the version in the org).</p>';
+        : '<p class="muted" style="font-size:12px">The code is not in this deploy, so only the line numbers are shown (they refer to the version in the org).</p>';
       return `<details class="dep-cov"${r.inDeploy && r.uncovered.length ? ' open' : ''}><summary><span class="badge ${r.pct >= 75 ? 'ok' : 'bad'}">${r.pct}%</span>${prev.has(r.name) && prev.get(r.name) !== r.pct ? `<span class="mini ${r.pct > prev.get(r.name) ? 'ok-n' : 'err-n'}" title="Last validation: ${prev.get(r.name)}%">${r.pct > prev.get(r.name) ? '▲' : '▼'} from ${prev.get(r.name)}%</span>` : ''} <b>${esc(r.name)}</b> <span class="muted mini">${esc(r.type)} · ${r.covered}/${r.total} lines covered${r.total - r.covered ? ` · ${r.total - r.covered} not covered` : ''}${r.inDeploy ? ' · in this deploy' : ''}</span>
         <button class="btn sm ghost" data-open="${esc(r.name)}" title="Open in Code Editor">✏️</button></summary>
         ${r.uncovered.length ? `<p class="mini">Not covered: <b>${esc(ranges(r.uncovered))}</b></p>${code}` : '<p class="ok-n mini">✅ Every line is covered.</p>'}</details>`;
@@ -423,7 +424,7 @@ export function mount(root, ctx) {
     const id = el('progress').dataset.id;
     switch (a.dataset.a) {
       case 'detect': detectTests(false); break;
-      case 'fromgit': openGitDeploy(conn, (f, notes) => { pick(f); if (notes.length) toast(notes.join(' · '), 'info'); }); break;
+      case 'fromgit': openGitDeploy(conn, (f, notes) => { pick(f); el('gitnotes').innerHTML = notes.length ? `<div class="${notes.some((n) => n.startsWith('🗑')) ? 'error-box' : 'card'}">${notes.map((n) => `<div>${esc(n)}</div>`).join('')}</div>` : ''; }); break;
       case 'usetests': {
         const have = el('tests').value.split(/[,\s]+/).filter(Boolean);
         el('tests').value = [...new Set([...have, ...el('covcheck').dataset.tests.split(/,\s*/)])].join(', ');
@@ -441,7 +442,7 @@ export function mount(root, ctx) {
           for (const e of z.entries) if (!e.name.endsWith('/')) files.push({ name: e.name, data: await z.bytes(e) });
           const org = conn.org?.Name || conn.host;
           const user = `${conn.user?.Name || ''} ${conn.user?.Username ? `(${conn.user.Username})` : ''}`.trim();
-          files.push({ name: 'DEPLOYMENT.md', data: deployRecordMd(d, { org: `${org} (${conn.host})`, user, zipName: src.name }) });
+          files.push({ name: 'DEPLOYMENT.md', data: deployRecordMd(d, { org: `${org} (${conn.host})`, user, zipName: src.name, git: src.gitInfo }) });
           const n = [].concat(d.details?.componentSuccesses || []).filter((c) => c.componentType).length;
           if (a.dataset.a === 'git') { await openGitPush(conn, { files, zipName: src.name, message: `Deploy ${id} to ${org} by ${conn.user?.Name || 'SF DevKit'}: ${n} component(s)` }); break; }
           download(`deployed_${org.replace(/[^\w.-]+/g, '-')}_${stamp()}.zip`, writeZip(files), 'application/zip');

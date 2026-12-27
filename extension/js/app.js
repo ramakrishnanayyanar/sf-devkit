@@ -1,4 +1,4 @@
-import { findSessions, orgIdForHost, toApiHost, SFConnection } from './sf.js';
+import { findSessions, orgIdForHost, toApiHost, SFConnection, clearDescribeCache } from './sf.js';
 import { $, esc, load, save, spinner, errorBox, toast, modal, mdLite, cellKey } from './util.js';
 import { SETUP_PAGES } from './setup-pages.js';
 import { askClaude, fetchSource, SF_SYSTEM, setAiConn } from './ai.js';
@@ -51,6 +51,7 @@ const TABS = [
   { id: 'dataimport', label: 'Data Import', icon: '📥', load: () => import('./tabs/dataimport.js'), group: 'data', keys: 'csv insert update upsert delete load' },
   { id: 'multiload', label: 'Multi-Object Load', icon: '🗂️', load: () => import('./tabs/multiload.js'), group: 'data', keys: 'excel workbook sheets related records parent child load insert accounts contacts reference' },
   { id: 'changes', label: 'My Changes', icon: '📒', load: () => import('./tabs/changes.js'), group: 'org', offline: true, keys: 'my changes log history audit what did devkit change approved writes' },
+  { id: 'retire', label: 'Retirement Radar', icon: '🛎', load: () => import('./tabs/retire.js'), group: 'org', keys: 'retirement retire deprecated end of life username password oauth salesforce to salesforce platform events workflow process builder api version release' },
   { id: 'backup', label: 'Org Backup', icon: '📸', load: () => import('./tabs/backup.js'), group: 'org', keys: 'backup snapshot metadata zip compare what changed history weekly' },
   { id: 'health', label: 'Org Health', icon: '🩺', load: () => import('./tabs/health.js'), group: 'org', keys: 'health score audit limits security risk admins best practice check' },
   { id: 'orgs', label: 'Org Switcher', icon: '🔀', load: () => import('./tabs/orgs.js'), group: 'org', keys: 'switch org login bookmark sandbox production colour color session' },
@@ -866,7 +867,7 @@ orgSelect.addEventListener('change', () => {
   const s = state.sessions.find((x) => x.orgId === orgSelect.value);
   if (s) connect(s);
 });
-$('#refreshOrgs').addEventListener('click', () => detectSessions());
+$('#refreshOrgs').addEventListener('click', () => { clearDescribeCache().catch(() => {}); detectSessions(); }); // ⟳ also forgets kept describes (new fields show)
 window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 nav.addEventListener('click', (e) => {
   if (e.target.closest('[data-navcompact]')) {

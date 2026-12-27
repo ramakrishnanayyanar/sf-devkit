@@ -1016,3 +1016,4 @@ tr.row-warn td { background: color-mix(in srgb, #d97706 9%, transparent); }
 .ced-sidebtn { padding: 2px 8px; margin-right: 6px; }
 .drop-on { outline: 3px dashed var(--accent, #e8752a); outline-offset: -6px; border-radius: 12px; }
 .ced-gut .ran { color: #fff; background: #0b5cab; border-radius: 3px; padding: 0 3px; opacity: 1; }
+p.mini { display: block; } /* .mini is inline-flex for chips; a paragraph with code or links inside must wrap as text */

@@ -18,7 +18,7 @@ export const CHANGE_LOG_MAX = 1000;
 export async function logChange(conn, message) {
   try {
     const entry = { t: Date.now(), org: orgLabel(conn), host: conn?.host || '', orgId: conn?.orgId || '', prod: !!conn?.isProduction,
-      user: conn?.user?.Username || '', tool: toolName(), msg: String(message).slice(0, 1000) };
+      user: conn?.user?.Username || '', tool: toolName(), tab: (globalThis.location?.hash || '').slice(1), msg: String(message).slice(0, 1000) };
     const { changeLog = [] } = await chrome.storage.local.get('changeLog');
     await chrome.storage.local.set({ changeLog: [entry, ...changeLog].slice(0, CHANGE_LOG_MAX) });
   } catch { /* the log must never block a change */ }
@@ -26,7 +26,7 @@ export async function logChange(conn, message) {
 
 function toolName() {
   const id = (globalThis.location?.hash || '').slice(1) || 'home';
-  const a = globalThis.document?.querySelector(`nav a[data-tab="${CSS.escape(id)}"]`);
+  const a = globalThis.document?.querySelector(`a[data-tab="${CSS.escape(id)}"] .lbl`);
   return (a?.textContent || '').replace(/\s+/g, ' ').trim() || id;
 }
 

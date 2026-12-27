@@ -706,3 +706,16 @@ export function unapplied(changes, snaps) {
   }
   return out;
 }
+
+/** ↩ Undo a saved change: the changes from what the org has now (nowSnaps) back to origSnaps, limited to what was changed. Pure. */
+export function undoChanges(saved, nowSnaps, origSnaps, ids) {
+  const back = diffChanges(nowSnaps, origSnaps, ids);
+  const sys = new Set(saved.system.map((c) => `${c.psId}|${c.perm}`));
+  const obj = new Set(saved.objects.map((c) => `${c.psId}|${c.sobject}`));
+  const fld = new Set(saved.fields.map((c) => `${c.psId}|${c.field}`));
+  return {
+    system: back.system.filter((c) => sys.has(`${c.psId}|${c.perm}`)),
+    objects: back.objects.filter((c) => obj.has(`${c.psId}|${c.sobject}`)),
+    fields: back.fields.filter((c) => fld.has(`${c.psId}|${c.field}`)),
+  };
+}

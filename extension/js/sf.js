@@ -60,6 +60,28 @@ export function lightningHost(apiHost) {
 /** Recent API calls made from this page (newest last, capped). Read by the API Statistics tab. */
 export const apiLog = [];
 const API_LOG_MAX = 500;
+// ⚡ Describes kept between visits (IndexedDB, 30 minutes) so tools open faster on big orgs; ⟳ clears them.
+export const DESCRIBE_TTL = 30 * 60 * 1000;
+let descDb = null;
+function describeDb() {
+  if (!globalThis.indexedDB) return Promise.resolve(null);
+  descDb ||= new Promise((res) => { const r = indexedDB.open('sfdk-describe', 1); r.onupgradeneeded = () => r.result.createObjectStore('d'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+  return descDb;
+}
+async function descGet(key) {
+  const db = await describeDb(); if (!db) return null;
+  return new Promise((res) => { const q = db.transaction('d').objectStore('d').get(key); q.onsuccess = () => res(q.result && Date.now() - q.result.t < DESCRIBE_TTL ? q.result.d : null); q.onerror = () => res(null); });
+}
+async function descPut(key, d) {
+  const db = await describeDb(); if (!db) return;
+  try { db.transaction('d', 'readwrite').objectStore('d').put({ t: Date.now(), d }, key); } catch { /* quota or closed: cache is optional */ }
+}
+/** Forget the kept describes (all orgs). */
+export async function clearDescribeCache() {
+  const db = await describeDb(); if (!db) return;
+  await new Promise((res) => { const q = db.transaction('d', 'readwrite').objectStore('d').clear(); q.onsuccess = q.onerror = () => res(); });
+}
+
 export function recordCall(entry) {
   apiLog.push(entry);
   if (apiLog.length > API_LOG_MAX) apiLog.splice(0, apiLog.length - API_LOG_MAX);
@@ -103,7 +125,24 @@ export class SFConnection {
     if (why) throw new Error(why);
   }
 
-  async raw(path, { method = 'GET', body, text = false, accept, form, rawBody, blob, contentType, headers: extra, validateOnly, binary, withHeaders } = {}) {
+  async raw(path, opts = {}) {
+    try { return await this.raw1(path, opts); } catch (e) {
+      // 🔄 Session expired (logged in again, or a new session in another tab): take the org's current session and retry once.
+      if (e.status !== 401 || opts._retried || !(await this.refreshSid())) throw e;
+      return this.raw1(path, { ...opts, _retried: true });
+    }
+  }
+
+  /** A newer session for this org from the browser's cookies; true when it changed. */
+  async refreshSid() {
+    try {
+      const s = (await findSessions()).find((x) => (this.orgId && x.orgId === this.orgId) || toApiHost(x.host) === this.host);
+      if (!s || s.sid === this.sid) return false;
+      this.sid = s.sid; return true;
+    } catch { return false; }
+  }
+
+  async raw1(path, { method = 'GET', body, text = false, accept, form, rawBody, blob, contentType, headers: extra, validateOnly, binary, withHeaders } = {}) {
     if (this.blocked) throw new Error(this.blocked);
     await this.guard({ method, path, validateOnly });
     const headers = { ...(extra || {}), Authorization: `Bearer ${this.sid}`, Accept: accept || (text ? '*/*' : 'application/json') };
@@ -256,7 +295,10 @@ export class SFConnection {
   async describe(name, tooling = false) {
     const key = (tooling ? 't:' : '') + name;
     if (!this._describe.has(key)) {
-      this._describe.set(key, await (tooling ? this.tooling : this.rest).call(this, `/sobjects/${encodeURIComponent(name)}/describe/`));
+      const idb = `${this.host}|${this.apiVersion}|${key}`;
+      let d = await descGet(idb);
+      if (!d) { d = await (tooling ? this.tooling : this.rest).call(this, `/sobjects/${encodeURIComponent(name)}/describe/`); descPut(idb, d); }
+      this._describe.set(key, d);
     }
     return this._describe.get(key);
   }

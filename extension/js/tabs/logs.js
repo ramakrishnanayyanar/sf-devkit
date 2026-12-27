@@ -69,6 +69,7 @@ export function mount(root, ctx) {
       <button class="btn" data-a="trace">🐞 Enable my debug logs (1 hr)</button>
       <button class="btn" data-a="newflag" title="Trace a user, the Automated Process or Platform Integration user, or an Apex class or trigger, with the debug level you choose">＋ New trace flag</button>
       <span class="grow"></span>
+      <button class="btn" data-a="delold" title="Debug logs count against the org's log storage. Deletes everyone's logs older than the days you choose.">🧹 Delete old logs…</button>
       <button class="btn danger" data-a="delmine">🗑 Delete my logs</button>
     </div>
     <div class="toolbar">
@@ -184,11 +185,13 @@ export function mount(root, ctx) {
     show(); box.focus();
   }
 
-  async function deleteMine() {
+  async function deleteMine(olderDays = 0) {
     if (!conn.user) return;
-    const ids = (await conn.query(`SELECT Id FROM ApexLog WHERE LogUserId = '${conn.user.Id}'`, { tooling: true, max: 2000 })).records.map((r) => r.Id);
-    if (!ids.length) { toast('No logs to delete', 'info'); return; }
-    if (!confirm(`Delete ${ids.length} of your debug logs?`)) return;
+    // shortcut: 2,000 logs per click (the query cap here); click again for more
+    const where = olderDays ? `StartTime < LAST_N_DAYS:${olderDays}` : `LogUserId = '${conn.user.Id}'`;
+    const ids = (await conn.query(`SELECT Id FROM ApexLog WHERE ${where}`, { tooling: true, max: 2000 })).records.map((r) => r.Id);
+    if (!ids.length) { toast(olderDays ? `No logs older than ${olderDays} days` : 'No logs to delete', 'info'); return; }
+    if (olderDays ? !(await confirmWrite(conn, `Delete ${ids.length} debug log(s) older than ${olderDays} days, from all users?${ids.length === 2000 ? ' (2,000 at a time: click again for more)' : ''}`)) : !confirm(`Delete ${ids.length} of your debug logs?`)) return;
     let done = 0;
     for (let i = 0; i < ids.length; i += 10) {
       await Promise.all(ids.slice(i, i + 10).map((id) => conn.tooling(`/sobjects/ApexLog/${id}`, { method: 'DELETE' }).then(() => done++).catch(() => {})));
@@ -289,6 +292,10 @@ export function mount(root, ctx) {
       if (a.dataset.a === 'newflag') newFlag().catch((err) => toast(err.message, 'bad'));
       if (a.dataset.a === 'replay' && view.lastBody) replay(view.lastBody);
       if (a.dataset.a === 'delmine') deleteMine().catch((err) => toast(err.message, 'bad'));
+      if (a.dataset.a === 'delold') {
+        const d = parseInt(prompt('Delete debug logs older than how many days? (all users)', '7'), 10);
+        if (d > 0) deleteMine(d).catch((err) => toast(err.message, 'bad'));
+      }
       if (a.dataset.a === 'trace') {
         try { const r = await conn.ensureTraceFlag(60); toast(`Debug logs on until ${r.expires.toLocaleTimeString()}`, 'ok'); loadFlags(); } catch (err) { toast(err.message, 'bad'); }
       }

@@ -3,7 +3,7 @@
 import { $, esc, fmtDate, spinner, errorBox, empty, toCSV, download, stamp, toast } from '../util.js';
 import { confirmWrite } from '../guard.js';
 import { coerce } from '../inlineedit.js';
-import { MERGEABLE, MODES, autoMode, findDuplicates, pickMaster, mergeApex, mergeBatches, CLEANERS, cleanValue, fillRateSoql, fillRates } from '../cleanup.js';
+import { canMerge, reparentRels, customMergeApex, MODES, autoMode, findDuplicates, pickMaster, mergeApex, mergeBatches, childRels, childCountSoql, childCounts, kidsText, CLEANERS, cleanValue, fillRateSoql, fillRates } from '../cleanup.js';
 
 const SHOW_GROUPS = 300; // groups drawn at once; export has all
 const UPDATE_MAX = 10000; // records per mass update run
@@ -121,7 +121,7 @@ export function mount(root, ctx) {
       if (first) applyPreset(first[1]);
       let count = '';
       try { count = (await conn.query(`SELECT COUNT() FROM ${desc.name}`)).totalSize.toLocaleString(); } catch (e) { /* large or not countable */ }
-      el('objinfo').innerHTML = `<b>${esc(desc.label)}</b> <span class="muted">${esc(desc.name)}</span>${count ? ` · ${count} records` : ''} · ${MERGEABLE.includes(desc.name) ? '<span class="oc-env oc-dev">✓ can merge</span>' : '<span class="oc-env oc-sbx">find & export only</span>'}`;
+      el('objinfo').innerHTML = `<b>${esc(desc.label)}</b> <span class="muted">${esc(desc.name)}</span>${count ? ` · ${count} records` : ''} · ${canMerge(desc.name) ? `<span class="oc-env oc-dev">✓ can merge${/__c$/.test(desc.name) ? ' (moves related records, then deletes duplicates)' : ''}</span>` : '<span class="oc-env oc-sbx">find & export only</span>'}`;
     } catch (e) { el('objinfo').innerHTML = errorBox(e); }
   }
 
@@ -154,13 +154,37 @@ export function mount(root, ctx) {
           <button class="btn sm ghost" data-a="all">Select all</button><button class="btn sm ghost" data-a="none">None</button>
           <input class="input sm" data-el="gq" placeholder="Search groups…"><span class="grow"></span>
           <button class="btn sm" data-a="csv">⬇ CSV</button>
-          ${MERGEABLE.includes(desc.name) ? '<button class="btn danger" data-a="merge">🔀 Merge selected…</button>' : ''}
+          ${canMerge(desc.name) ? '<button class="btn danger" data-a="merge">🔀 Merge selected…</button>' : ''}
         </div>
         <p class="muted mini">✅ = the record that is kept. Click a <span class="dc-diff">highlighted value</span> in another row to copy it to the kept record when merging.</p>
         <div data-el="groups"></div>`;
       drawSummary(); drawGroups();
+      if (canMerge(desc.name)) loadKids(me);
     } catch (e) { if (me === findSeq) el('dupout').innerHTML = errorBox(e); }
   }
+  // Related records of every record in the groups shown, so you see what moves to the kept record.
+  let kids = {}; let kidRels = [];
+  async function loadKids(me) {
+    kids = {}; kidRels = childRels(desc);
+    if (!kidRels.length) return;
+    const ids = groups.slice(0, SHOW_GROUPS).flatMap((g) => g.records.map((r) => r.Id));
+    for (let i = 0; i < ids.length; i += 100) {
+      const part = ids.slice(i, i + 100);
+      let rows;
+      try { rows = (await conn.query(childCountSoql(desc.name, kidRels, part))).records; } catch {
+        // one relationship this org won't let us read: ask each alone and keep the ones that work
+        const ok = [];
+        for (const rel of kidRels) { try { await conn.query(childCountSoql(desc.name, [rel], part.slice(0, 1))); ok.push(rel); } catch { /* skip it */ } }
+        kidRels = ok; if (!ok.length) return;
+        rows = (await conn.query(childCountSoql(desc.name, kidRels, part)).catch(() => ({ records: [] }))).records;
+      }
+      if (me !== findSeq) return;
+      Object.assign(kids, childCounts(rows, kidRels));
+    }
+    drawGroups();
+  }
+  const kidsOf = (ids) => { const t = {}; for (const id of ids) for (const [l, n] of Object.entries(kids[id] || {})) t[l] = (t[l] || 0) + n; return t; };
+
   function drawSummary() {
     if (!el('dsum')) return;
     const on = groups.filter((g) => g.on);
@@ -184,14 +208,15 @@ export function mount(root, ctx) {
       return `<div class="dc-group${g.on ? '' : ' off'}">
         <div class="dc-gh"><label class="chk"><input type="checkbox" data-g="${gi}" ${g.on ? 'checked' : ''}> <b>${esc(g.key)}</b></label><span class="pkb">${g.records.length}</span>
           ${Object.keys(g.over).length ? `<span class="muted mini">· ${Object.keys(g.over).length} value(s) taken from duplicates <button class="link mini" data-reset="${gi}">↺ undo</button></span>` : ''}</div>
-        <div class="table-wrap"><table class="grid"><thead><tr><th>Keep</th><th>Id</th>${cols.map((c) => `<th>${esc(fieldOf(c)?.label || c)}</th>`).join('')}</tr></thead><tbody>
+        ${kidRels.length ? (() => { const mv = kidsText(kidsOf(g.records.map((r) => r.Id).filter((id) => id !== g.master))); return mv ? `<div class="muted mini" style="margin:0 0 6px">🔗 On merge, these move to the kept record: <b>${esc(mv)}</b></div>` : ''; })() : ''}
+        <div class="table-wrap"><table class="grid"><thead><tr><th>Keep</th><th>Id</th>${cols.map((c) => `<th>${esc(fieldOf(c)?.label || c)}</th>`).join('')}${kidRels.length ? '<th>Related records</th>' : ''}</tr></thead><tbody>
           ${g.records.map((r) => { const keep = r.Id === g.master; return `<tr class="${keep ? 'dc-keep' : ''}"><td><input type="radio" name="m${gi}" data-g="${gi}" value="${esc(r.Id)}" ${keep ? 'checked' : ''} aria-label="Keep ${esc(r.Id)}">${keep ? ' ✅' : ''}</td>
             <td><a target="_blank" rel="noopener" href="${esc(conn.recordUrl(r.Id))}">${esc(r.Id)}</a></td>
             ${cols.map((c) => {
               if (keep && c in g.over) return `<td><b class="dc-over" title="Taken from a duplicate">${esc(g.over[c] ?? '')}</b></td>`;
               const differs = !keep && String(r[c] ?? '') !== String(m[c] ?? '') && r[c] != null && r[c] !== '' && fieldOf(c)?.updateable && !/Date$/.test(c);
               return `<td>${differs ? `<button class="dc-diff" data-take="${gi}|${esc(c)}|${esc(r.Id)}" title="Use this value on the kept record">${esc(val(r, c))}</button>` : esc(val(r, c))}</td>`;
-            }).join('')}</tr>`; }).join('')}
+            }).join('')}${kidRels.length ? `<td class="mini">${kids[r.Id] ? esc(kidsText(kids[r.Id])) || '<span class="muted">none</span>' : '<span class="muted">…</span>'}</td>` : ''}</tr>`; }).join('')}
         </tbody></table></div></div>`;
     }).join('') + (shown.length > SHOW_GROUPS ? `<div class="note">Showing the first ${SHOW_GROUPS} of ${shown.length} groups. Export CSV has all of them; merge works on every selected group.</div>` : '');
   }
@@ -205,8 +230,9 @@ export function mount(root, ctx) {
     const merges = chosen.map((g) => ({ masterId: g.master, dupIds: g.records.map((r) => r.Id).filter((id) => id !== g.master) }));
     if (!merges.length) { toast('Select at least one group.'); return; }
     const n = merges.reduce((s, m) => s + m.dupIds.length, 0);
+    const moving = kidsText(kidsOf(merges.flatMap((m) => m.dupIds)));
     const overs = chosen.filter((g) => Object.keys(g.over).length);
-    if (!(await confirmWrite(conn, `Merge ${merges.length} ${desc.label} group(s)? ${n} record(s) will be merged into the record marked Keep and moved to the Recycle Bin (restorable for 15 days). Related records move to the kept record.${overs.length ? ` First, ${overs.length} kept record(s) get the values you picked from their duplicates.` : ''} A CSV of every group downloads first.`))) return;
+    if (!(await confirmWrite(conn, `Merge ${merges.length} ${desc.label} group(s)? ${n} record(s) will be merged into the record marked Keep and moved to the Recycle Bin (restorable for 15 days). Related records move to the kept record${moving ? ` (${moving})` : ''}.${/__c$/.test(desc.name) ? ' Custom object: DevKit moves every child lookup to the kept record, then deletes the duplicates; if any step fails, that batch is rolled back. Files, notes and attachments are not moved.' : ''}${overs.length ? ` First, ${overs.length} kept record(s) get the values you picked from their duplicates.` : ''} A CSV of every group downloads first.`))) return;
     exportCsv();
     const done = el('dsum');
     try {
@@ -219,10 +245,11 @@ export function mount(root, ctx) {
           if (bad) throw new Error(`Could not copy values to a kept record: ${(bad.errors || []).map((x) => x.message).join('; ')}. Nothing was merged.`);
         }
       }
-      const batches = mergeBatches(merges);
+      const custom = /__c$/.test(desc.name), rels = custom ? reparentRels(desc) : [];
+      const batches = mergeBatches(merges, custom ? 50 : 40);
       for (let i = 0; i < batches.length; i++) {
         done.innerHTML = spinner(`Merging: batch ${i + 1} of ${batches.length}…`);
-        const r = await conn.executeAnonymous(mergeApex(desc.name, batches[i]));
+        const r = await conn.executeAnonymous(custom ? customMergeApex(desc.name, batches[i], rels) : mergeApex(desc.name, batches[i]));
         if (!r.compiled) throw new Error(`Apex did not compile: ${r.compileProblem}`);
         if (!r.success) throw new Error(r.exceptionMessage || 'Merge failed.');
       }
@@ -239,6 +266,13 @@ export function mount(root, ctx) {
       el('dsum').insertAdjacentHTML('afterbegin', failed.length
         ? errorBox(`Merged ${all.length - failed.length} record(s); ${failed.length} could not be merged (still listed). Common reasons: different record types, owners you can't edit, a validation rule, or a Person Account. Check Debug Logs for "SFDK merge".`)
         : `<div class="note">✅ Merged ${all.length} record(s). They are in the Recycle Bin for 15 days.</div>`);
+      // Check that the related records really are on the kept records now.
+      const kept = [...okGroups].slice(0, 100);
+      if (kidRels.length && kept.length && moving) {
+        const now = childCounts((await conn.query(childCountSoql(desc.name, kidRels, kept)).catch(() => ({ records: [] }))).records, kidRels);
+        const total = {}; for (const m of Object.values(now)) for (const [l, c] of Object.entries(m)) total[l] = (total[l] || 0) + c;
+        el('dsum').insertAdjacentHTML('afterbegin', `<div class="note">🔗 Related records on the kept record(s) now: <b>${esc(kidsText(total) || 'none')}</b></div>`);
+      }
     } catch (e) { done.innerHTML = errorBox(e); }
   }
 

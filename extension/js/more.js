@@ -69,7 +69,7 @@ export function looksSecret(text) {
 }
 
 /** DEPLOYMENT.md for a finished deployment: where, who, when, what and the tests, to keep with the deployed package in Git. Pure. */
-export function deployRecordMd(d, { org = '', user = '', zipName = '' } = {}) {
+export function deployRecordMd(d, { org = '', user = '', zipName = '', git = null } = {}) {
   const det = d.details || {};
   const comps = [].concat(det.componentSuccesses || []).filter((c) => c.fullName && c.componentType && c.fullName !== 'package.xml');
   const rtr = det.runTestResult || {};
@@ -79,6 +79,10 @@ export function deployRecordMd(d, { org = '', user = '', zipName = '' } = {}) {
     `- Status: ${d.status || ''}`, `- Package: ${zipName}`, `- Test level: ${d.runTestsEnabled === 'true' || d.runTestsEnabled === true ? 'tests run' : 'no tests'} (${d.numberTestsCompleted ?? 0} passed, ${d.numberTestErrors ?? 0} failed)`,
     '', `## Components (${comps.length})`];
   for (const t of Object.keys(byType).sort()) out.push('', `### ${t}`, ...byType[t].sort().map((n) => `- ${n}`));
+  if (git) {
+    out.push('', '## From Git', `- Repository: ${git.repo}`, `- Branch: ${git.branch}${git.folder ? ` (folder ${git.folder})` : ''}`, `- Commit: ${git.head || ''}`, ...(git.base ? [`- Changes since: ${git.base}`] : []));
+    if (git.commits?.length) out.push('', '### What changed', ...git.commits.map((c) => `- ${c.msg} (${String(c.sha).slice(0, 7)}${c.author ? `, ${c.author}` : ''})`));
+  }
   const cov = [].concat(rtr.codeCoverage || []).filter((c) => c.name);
   if (cov.length) {
     out.push('', '## Code coverage');

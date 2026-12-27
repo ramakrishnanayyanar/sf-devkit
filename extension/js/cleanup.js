@@ -133,3 +133,59 @@ export function fillRates(row, fields) {
   const total = Number(row.total ?? row.expr0 ?? 0);
   return fields.map((f, i) => { const filled = Number(row[`f${i}`] || 0); return { field: f, filled, total, pct: total ? Math.round((filled / total) * 1000) / 10 : 0 }; }).sort((a, b) => a.pct - b.pct);
 }
+
+// ---------- Custom objects: no Database.merge, so move child lookups to the kept record, then delete the duplicates ----------
+export const canMerge = (name) => MERGEABLE.includes(name) || /__c$/.test(name);
+const NO_REPARENT = /^(Attachment|ContentDocumentLink|Note|EntitySubscription|FeedItem|ProcessInstance|TopicAssignment|DuplicateRecordItem|EmailMessage)$/;
+
+/** Child lookup fields that can be moved to another parent: [{ child, field }]. Pure. */
+export function reparentRels(desc, max = 40) {
+  const seen = new Set();
+  return (desc.childRelationships || []).filter((r) => r.field && /^\w+$/.test(r.childSObject) && /^\w+$/.test(r.field) && !NO_REPARENT.test(r.childSObject) && !/(History|Share|Feed|ChangeEvent)$/.test(r.childSObject))
+    .filter((r) => { const k = `${r.childSObject}.${r.field}`; return !seen.has(k) && seen.add(k); }).slice(0, max).map((r) => ({ child: r.childSObject, field: r.field }));
+}
+
+/** Anonymous Apex for one batch: all child lookups move, then the duplicates are deleted. All or nothing:
+ *  if any move or the delete fails, the batch is rolled back so no child record is lost by a cascade delete. Pure. */
+export function customMergeApex(objName, merges, rels) {
+  if (!/^\w+__c$/.test(objName)) throw new Error('Only custom objects use this merge.');
+  const pairs = [];
+  for (const m of merges) {
+    if (!ID.test(m.masterId) || !m.dupIds.every((d) => ID.test(d))) throw new Error('Bad record Id.');
+    m.dupIds.forEach((d) => pairs.push(`'${d}' => '${m.masterId}'`));
+  }
+  const lines = [`Map<Id, Id> keep = new Map<Id, Id>{${pairs.join(', ')}};`, 'Set<Id> dups = keep.keySet();', 'Savepoint sp = Database.setSavepoint();', 'try {'];
+  for (const r of rels) lines.push(`  { List<SObject> rows = Database.query('SELECT Id, ${r.field} FROM ${r.child} WHERE ${r.field} IN :dups'); for (SObject x : rows) x.put('${r.field}', keep.get((Id) x.get('${r.field}'))); if (!rows.isEmpty()) update rows; }`);
+  lines.push(`  delete [SELECT Id FROM ${objName} WHERE Id IN :dups];`, `  System.debug(LoggingLevel.ERROR, 'SFDK merged ' + dups.size());`,
+    '} catch (Exception e) { Database.rollback(sp); System.debug(LoggingLevel.ERROR, \'SFDK merge failed: \' + e.getMessage()); throw e; }');
+  return lines.join('\n');
+}
+
+// ---------- Related (child) records of duplicates: shown per record, and they move to the kept record on merge ----------
+const SKIP_REL = /(History|Histories|Share|Shares|Feed|Feeds|ChangeEvent|Tags|ActivityHistories|OpenActivities|CombinedAttachments|AttachedContentDocuments|ProcessInstances|ProcessSteps|RecordActions|TopicAssignments|FeedSubscriptionsForEntity|Personas|EmailMessages|LookedUpFromActivities|DuplicateRecordItems)$/;
+const FIRST = ['Contacts', 'Opportunities', 'Cases', 'Tasks', 'Events', 'Contracts', 'Orders', 'Assets', 'Notes', 'Attachments', 'ContentDocumentLinks', 'OpportunityContactRoles', 'CaseComments', 'CampaignMembers'];
+
+/** Up to 15 child relationships worth showing for a merge (common standard ones first, then custom). Pure. */
+export function childRels(desc, max = 15) {
+  const rels = (desc.childRelationships || []).filter((r) => r.relationshipName && !r.deprecatedAndHidden && !SKIP_REL.test(r.relationshipName));
+  const rank = (r) => { const i = FIRST.indexOf(r.relationshipName); return i >= 0 ? i : r.relationshipName.endsWith('__r') ? 50 : 100; };
+  return [...new Map(rels.map((r) => [r.relationshipName, r])).values()].sort((a, b) => rank(a) - rank(b) || a.relationshipName.localeCompare(b.relationshipName)).slice(0, max)
+    .map((r) => ({ name: r.relationshipName, label: r.relationshipName.replace(/__r$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ') }));
+}
+
+/** SOQL reading child records per parent (counted from each subquery, capped at 200). Pure. */
+export const childCountSoql = (obj, rels, ids) => `SELECT Id, ${rels.map((r) => `(SELECT Id FROM ${r.name} LIMIT 200)`).join(', ')} FROM ${obj} WHERE Id IN (${ids.map((i) => `'${i}'`).join(',')})`;
+
+/** { recordId: { label: count } } from childCountSoql rows; empty relationships left out. Pure. */
+export function childCounts(rows, rels) {
+  const out = {};
+  for (const r of rows) {
+    const m = {};
+    for (const rel of rels) { const n = r[rel.name]?.totalSize ?? r[rel.name]?.records?.length ?? 0; if (n) m[rel.label] = n; }
+    out[r.Id] = m;
+  }
+  return out;
+}
+
+/** "3 Contacts · 1 Opportunities" (200 means 200+). Pure. */
+export const kidsText = (m = {}) => Object.entries(m).map(([l, n]) => `${n >= 200 ? '200+' : n} ${l}`).join(' · ');

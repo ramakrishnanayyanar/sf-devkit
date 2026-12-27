@@ -14,6 +14,19 @@ export function explainObjectAccess(eff, granters) {
   return tips;
 }
 
+/** Pure helper: why a user can see one record. ctx: {owd, ownsIt, aboveOwner, viewAll, modifyAll, shares:[{RowCause, via}]}. Exported for tests. */
+export function explainRecordAccess(c) {
+  const why = [];
+  if (c.modifyAll || c.viewAll) why.push(`${c.modifyAll ? 'Modify All' : 'View All'} on the object (or View/Modify All Data) opens every record.`);
+  if (c.ownsIt) why.push('The user owns this record.');
+  if (c.aboveOwner) why.push("The user's role is above the owner's role (role hierarchy).");
+  if (c.owd && c.owd !== 'Private' && !/^ControlledBy/.test(c.owd)) why.push(`Org-wide default is ${SHARING[c.owd] || c.owd}: everyone inside the org can read it.`);
+  if (/^ControlledBy/.test(c.owd || '')) why.push('Access comes from the parent record (Controlled by Parent).');
+  const CAUSE = { Manual: 'Manual share', Rule: 'Sharing rule', Team: 'Team member', TerritoryRule: 'Territory rule', Territory: 'Territory', ImplicitChild: 'Access to a child record', ImplicitParent: 'Access to a related parent', Owner: 'Owner row' };
+  for (const sh of c.shares || []) if (sh.RowCause !== 'Owner' || !c.ownsIt) why.push(`${CAUSE[sh.RowCause] || sh.RowCause}${sh.via ? ` (through ${sh.via})` : ''}.`);
+  return why;
+}
+
 export function mount(root, ctx) {
   const { conn } = ctx;
   let user = null;
@@ -97,7 +110,32 @@ export function mount(root, ctx) {
       }));
       const tips = explainObjectAccess(eff, granters);
 
-      // Record access
+      // Record access: why. Reads only: role tree, the user's groups, the record's share rows.
+      const whyRecord = async (ownerId, eff) => {
+        const q = (x) => conn.query(x).then((r) => r.records);
+        const me = (await q(`SELECT UserRoleId, Profile.PermissionsViewAllData, Profile.PermissionsModifyAllData FROM User WHERE Id = '${user.Id}'`))[0] || {};
+        const ps = await q(`SELECT PermissionSet.PermissionsViewAllData, PermissionSet.PermissionsModifyAllData FROM PermissionSetAssignment WHERE AssigneeId = '${user.Id}'`).catch(() => []);
+        const allData = (k) => (me.Profile && me.Profile[k]) || ps.some((p) => p.PermissionSet && p.PermissionSet[k]);
+        let aboveOwner = false;
+        if (me.UserRoleId && ownerId && ownerId.startsWith('005') && ownerId !== user.Id) {
+          const ow = (await q(`SELECT UserRoleId FROM User WHERE Id = '${ownerId}'`))[0];
+          const parent = Object.fromEntries((await q('SELECT Id, ParentRoleId FROM UserRole LIMIT 5000')).map((x) => [x.Id, x.ParentRoleId]));
+          for (let r = ow && parent[ow.UserRoleId], n = 0; r && n < 50; r = parent[r], n++) if (r === me.UserRoleId) { aboveOwner = true; break; }
+        }
+        // shortcut: only direct groups and the user's role groups, not nested groups; enough for most orgs.
+        const groups = await q(`SELECT GroupId, Group.Name, Group.Type FROM GroupMember WHERE UserOrGroupId = '${user.Id}'`).catch(() => []);
+        const roleGroups = me.UserRoleId ? await q(`SELECT Id, Type FROM Group WHERE RelatedId = '${me.UserRoleId}'`).catch(() => []) : [];
+        const via = { [user.Id]: '' };
+        groups.forEach((g) => { via[g.GroupId] = `${g.Group?.Type === 'Queue' ? 'queue' : 'group'} ${g.Group?.Name || g.GroupId}`; });
+        roleGroups.forEach((g) => { via[g.Id] = `role group (${g.Type})`; });
+        const shareObj = /__c$/.test(obj) ? obj.replace(/__c$/, '__Share') : `${obj}Share`;
+        const idField = /__c$/.test(obj) ? 'ParentId' : `${obj}Id`;
+        const ids = Object.keys(via).map((x) => `'${x}'`).join(',');
+        const shares = await q(`SELECT UserOrGroupId, RowCause FROM ${shareObj} WHERE ${idField} = '${rid}' AND UserOrGroupId IN (${ids})`).catch(() => []);
+        return explainRecordAccess({ owd: ownerInfo.records[0] && ownerInfo.records[0].InternalSharingModel, ownsIt: ownerId === user.Id, aboveOwner,
+          viewAll: eff.PermissionsViewAllRecords || allData('PermissionsViewAllData'), modifyAll: eff.PermissionsModifyAllRecords || allData('PermissionsModifyAllData'),
+          shares: shares.map((x) => ({ RowCause: x.RowCause, via: via[x.UserOrGroupId] })) });
+      };
       let rec = null;
       if (rid) {
         try {
@@ -106,6 +144,7 @@ export function mount(root, ctx) {
           try {
             const o = await conn.query(`SELECT Id, OwnerId, Owner.Name FROM ${obj} WHERE Id = '${rid}'`);
             if (rec && o.records[0]) rec.owner = o.records[0].Owner ? o.records[0].Owner.Name : o.records[0].OwnerId;
+            if (rec && o.records[0]) rec.why = await whyRecord(o.records[0].OwnerId, eff).catch(() => null);
           } catch (e) { /* object without owner */ }
         } catch (e) { rec = { error: e.message }; }
       }
@@ -167,7 +206,7 @@ export function mount(root, ctx) {
             <div class="card ${rec.HasDeleteAccess ? 'ok' : 'bad'}"><div class="v">${rec.HasDeleteAccess ? '✔' : '✖'}</div><div class="l">Delete</div></div>
             <div class="card ${rec.HasTransferAccess ? 'ok' : 'bad'}"><div class="v">${rec.HasTransferAccess ? '✔' : '✖'}</div><div class="l">Transfer</div></div>
             <div class="card"><div class="v sm">${esc(rec.MaxAccessLevel || '')}</div><div class="l">Max access level</div></div>
-          </div>${rec.owner ? `<div class="note">Record owner: ${esc(rec.owner)}. If access is missing, check the owner's role, sharing rules and teams.</div>` : ''}`
+          </div>${rec.owner ? `<div class="note">Record owner: ${esc(rec.owner)}.${rec.why ? (rec.why.length ? `<br><b>Why the user has access:</b><ul>${rec.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ' No owner, role, sharing-rule, manual or team access found for this user: check nested public groups and territories.') : " If access is missing, check the owner's role, sharing rules and teams."}</div>` : ''}`
           : errorBox(rec && rec.error ? rec.error : 'No access information returned for this record (wrong Id, or the record does not exist).')) : '<div class="note">Add a record Id to check one exact record (sharing, role hierarchy, teams).</div>'}
         ${entRes ? `<h4>${esc(entRes.kind)}: ${esc(entRes.name)}</h4>${entRes.kind === 'Not found' ? errorBox('No Apex class, Visualforce page or custom permission with that name.') : entRes.from.length ? `<div class="ok-box">✔ Enabled through ${esc(entRes.from.join(', '))}</div>` : '<div class="error-box">✖ Not enabled on the profile or any assigned permission set.</div>'}` : ''}
         <h4>Field access <input class="input sm" placeholder="Filter fields…" data-el="ff"> <label class="chk"><input type="checkbox" data-el="fno"> only fields without Read (${noRead})</label> <button class="btn sm" data-a="csv">⬇ CSV</button></h4>

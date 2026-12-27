@@ -281,11 +281,13 @@ export function mount(root, ctx) {
   async function run(add, work, prof = []) {
     if (!(await confirmWrite(conn, `${add ? 'Add' : 'Remove'} ${work.length} assignment(s) for ${users.size} user(s)${prof.length ? ` and change the profile${cloneSrc.UserRoleId ? '/role' : ''} of ${prof.length} user(s) to match ${cloneSrc.Name}` : ''}?`))) return;
     const results = [];
+    const undo = { del: [], readd: [], prof: [] }; // ↩ what reverses this run
     // Profile first (licenses follow the profile), then licenses, then the permission sets that may need them.
     for (let i = 0; i < prof.length; i += 200) {
       const part = prof.slice(i, i + 200);
       try {
         const r = await conn.updateRecords(part.map((u) => ({ attributes: { type: 'User' }, Id: u.Id, ProfileId: cloneSrc.ProfileId, ...(cloneSrc.UserRoleId ? { UserRoleId: cloneSrc.UserRoleId } : {}) })));
+        part.forEach((u, k) => { if (r[k]?.success) undo.prof.push({ attributes: { type: 'User' }, Id: u.Id, ProfileId: u.ProfileId, ...(cloneSrc.UserRoleId ? { UserRoleId: u.UserRoleId || null } : {}) }); });
         part.forEach((u, k) => results.push({ user: u.Username, item: `Profile ${cloneSrc.Profile?.Name || ''}`, action: 'Change', status: r[k]?.success ? 'Succeeded' : 'Failed', error: r[k]?.success ? '' : (r[k]?.errors || []).map((e) => e.message).join('; ') }));
       } catch (e) { part.forEach((u) => results.push({ user: u.Username, item: 'Profile', action: 'Change', status: 'Failed', error: e.message })); }
     }
@@ -298,13 +300,30 @@ export function mount(root, ctx) {
         out.querySelector('[data-a="run"]').textContent = `Working… ${results.length} of ${work.length}`;
         try {
           const r = add ? await conn.insertRecords(addRecords(part, el('exp').value, expType)) : await conn.deleteRecords(part.map((p) => p.assignId));
+          part.forEach((p, k) => { if (r[k]?.success) { if (add) undo.del.push(r[k].id); else undo.readd.push({ ...p, todo: 'Add' }); } });
           part.forEach((p, k) => results.push({ user: p.user.Username, item: p.item.label, action: add ? 'Add' : 'Remove', status: r[k]?.success ? 'Succeeded' : 'Failed', error: r[k]?.success ? '' : (r[k]?.errors || []).map((e) => e.message).join('; ') }));
         } catch (e) { part.forEach((p) => results.push({ user: p.user.Username, item: p.item.label, action: add ? 'Add' : 'Remove', status: 'Failed', error: e.message })); }
       }
     }
     const bad = results.filter((r) => r.status === 'Failed');
-    out.innerHTML = `<div class="card ${bad.length ? 'warn' : 'ok'}">${results.length - bad.length} done · ${bad.length} failed <button class="btn sm" data-a="rescsv">⬇ Results CSV</button></div>${bad.length ? table([{ key: 'user', label: 'User' }, { key: 'item', label: 'Item' }, { key: 'error', label: 'Error' }], bad) : ''}`;
+    const nUndo = undo.del.length + undo.readd.length + undo.prof.length;
+    out.innerHTML = `<div class="card ${bad.length ? 'warn' : 'ok'}">${results.length - bad.length} done · ${bad.length} failed <button class="btn sm" data-a="rescsv">⬇ Results CSV</button>${nUndo ? ` <button class="btn sm" data-a="undo">↩ Undo (${nUndo})</button>` : ''}</div>${bad.length ? table([{ key: 'user', label: 'User' }, { key: 'item', label: 'Item' }, { key: 'error', label: 'Error' }], bad) : ''}`;
     out.querySelector('[data-a="rescsv"]').onclick = () => download(`bulk-assign-${stamp()}.csv`, toCSV(['user', 'item', 'action', 'status', 'error'], results));
+    const ub = out.querySelector('[data-a="undo"]');
+    if (ub) ub.onclick = async () => {
+      if (!(await confirmWrite(conn, `Undo this run? ${undo.del.length ? `${undo.del.length} added assignment(s) are removed. ` : ''}${undo.readd.length ? `${undo.readd.length} removed assignment(s) are added back (without expiry dates). ` : ''}${undo.prof.length ? `${undo.prof.length} user(s) get their old profile/role back.` : ''}`))) return;
+      ub.disabled = true; ub.textContent = 'Undoing…';
+      let ok = 0; let fail = 0;
+      const tally = (r) => r.forEach((x) => (x.success ? ok++ : fail++));
+      try {
+        for (let i = 0; i < undo.readd.length; i += 200) tally(await conn.insertRecords(addRecords(undo.readd.slice(i, i + 200))));
+        const del = [...undo.del].reverse(); // permission sets before the licenses they need
+        for (let i = 0; i < del.length; i += 200) tally(await conn.deleteRecords(del.slice(i, i + 200)));
+        for (let i = 0; i < undo.prof.length; i += 200) tally(await conn.updateRecords(undo.prof.slice(i, i + 200)));
+      } catch (e) { toast(e.message, 'bad'); }
+      ub.textContent = `↩ Undone: ${ok} ok${fail ? `, ${fail} failed` : ''}`;
+      toast(`Undo: ${ok} ok${fail ? `, ${fail} failed` : ''}`, fail ? 'bad' : 'ok');
+    };
     toast(`${results.length - bad.length} done${bad.length ? `, ${bad.length} failed` : ''}`, bad.length ? 'bad' : 'ok');
   }
 
