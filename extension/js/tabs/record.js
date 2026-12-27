@@ -124,7 +124,7 @@ export function mount(root, ctx) {
     if (r.f?.type === 'address' || r.f?.type === 'location' || (typeof v === 'string' && /^[{[]/.test(v.trim()) && v.length > 2)) {
       try { return `<pre class="ri-json">${esc(JSON.stringify(typeof v === 'string' ? JSON.parse(v) : v, null, 2))}</pre>`; } catch (e) { /* not JSON */ }
     }
-    if (r.f?.type === 'reference') { const n = names[String(v).slice(0, 15)]; return `<a href="#" data-insp="${esc(v)}" title="Inspect this record">${esc(n || v)}</a>${n ? ` <small class="muted">${esc(v)}</small>` : ''}`; }
+    if (r.f?.type === 'reference') { const n = names[String(v).slice(0, 15)]; return `<a href="${esc(conn.recordUrl(String(v)))}" target="_blank" rel="noopener" title="Open this record in Salesforce (new tab). To inspect it here, use the ▾ menu.">${esc(n || v)} ↗</a>${n ? ` <small class="muted">${esc(v)}</small>` : ''}`; }
     if (r.f?.type === 'boolean') return v ? '✅ true' : '⬜ false';
     if (typeof v === 'string' && v.length > 300) return `<pre class="msg">${esc(v)}</pre>`;
     return cellHtml(r.field, v, conn.host);

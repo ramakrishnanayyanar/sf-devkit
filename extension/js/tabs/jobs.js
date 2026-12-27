@@ -16,7 +16,7 @@ export function mount(root, ctx) {
       <button class="btn" data-a="refresh">⟳ Refresh</button><label class="chk"><input type="checkbox" data-el="auto"> Refresh every 10 s</label>
     </div>
     <div data-el="out">${spinner()}</div>
-    <h3>Scheduled jobs</h3><div data-el="cron">${spinner()}</div>`;
+    <h3>Scheduled jobs <button class="btn sm" data-a="sched" style="margin-left:8px">＋ Schedule Apex</button></h3><div data-el="schedform"></div><div data-el="cron">${spinner()}</div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
 
   async function refresh() {
@@ -44,10 +44,10 @@ export function mount(root, ctx) {
       ], rows) : empty('No jobs for these filters.');
     } catch (e) { el('out').innerHTML = errorBox(e); }
     try {
-      const c = await conn.query("SELECT Id, CronJobDetail.Name, CronJobDetail.JobType, State, NextFireTime, PreviousFireTime, CronExpression, CreatedBy.Name FROM CronTrigger WHERE State IN ('WAITING','ACQUIRED','EXECUTING','PAUSED','BLOCKED') ORDER BY NextFireTime LIMIT 500");
+      const c = await conn.query("SELECT Id, CronJobDetail.Name, CronJobDetail.JobType, State, NextFireTime, PreviousFireTime, CronExpression, CreatedBy.Name FROM CronTrigger WHERE State IN ('WAITING','ACQUIRED','EXECUTING','PAUSED','BLOCKED','ERROR') ORDER BY NextFireTime LIMIT 500");
       el('cron').innerHTML = c.records.length ? table([
         { key: 'n', label: 'Name', render: (x) => esc(x.CronJobDetail?.Name || '') },
-        { key: 'State', label: 'State' },
+        { key: 'State', label: 'State', render: (x) => (/ERROR|BLOCKED/.test(x.State) ? `<span class="err-n">${esc(x.State)}</span>` : esc(x.State)) },
         { key: 'NextFireTime', label: 'Next run', cls: 'nowrap', render: (x) => esc(fmtDate(x.NextFireTime)) },
         { key: 'PreviousFireTime', label: 'Last run', cls: 'nowrap', render: (x) => esc(fmtDate(x.PreviousFireTime)) },
         { key: 'CronExpression', label: 'Schedule', render: (x) => `<code>${esc(x.CronExpression || '')}</code>` },
@@ -55,6 +55,35 @@ export function mount(root, ctx) {
         { key: 'a', label: '', render: (x) => `<button class="btn sm danger" data-abort="${esc(x.Id)}" data-cron="1">Delete schedule</button>` },
       ], c.records) : empty('No scheduled jobs.');
     } catch (e) { el('cron').innerHTML = errorBox(e); }
+  }
+
+  // ＋ Schedule Apex: System.schedule(name, cron, new Class()) for a class that implements Schedulable.
+  const PRESETS = [['0 0 2 * * ?', 'Every day at 2:00'], ['0 0 * * * ?', 'Every hour'], ['0 0 6 ? * MON-FRI', 'Weekdays at 6:00'], ['0 0 1 ? * SUN', 'Sundays at 1:00'], ['0 0 0 1 * ?', 'First day of each month']];
+  async function schedForm() {
+    const box = el('schedform');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    box.innerHTML = spinner('Finding Schedulable classes…');
+    let names = [];
+    try { names = (await conn.query('SELECT Name, Body FROM ApexClass WHERE NamespacePrefix = null', { max: 5000 })).records.filter((c) => /implements[^{]*\bSchedulable\b/i.test(c.Body || '')).map((c) => c.Name).sort(); } catch { /* typed by hand then */ }
+    box.innerHTML = `<div class="card"><div class="form-grid">
+      <label>Class <input class="input" data-s="cls" list="schCls" placeholder="MyScheduler"><datalist id="schCls">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></label>
+      <label>Job name <input class="input" data-s="name" placeholder="Nightly cleanup"></label>
+      <label>When <select class="input" data-s="preset">${PRESETS.map(([c, l]) => `<option value="${esc(c)}">${esc(l)}</option>`).join('')}<option value="">Custom cron…</option></select></label>
+      <label>Cron <input class="input" data-s="cron" value="${PRESETS[0][0]}" title="Seconds Minutes Hours Day-of-month Month Day-of-week (Year), in the org's time zone"></label></div>
+      <div class="toolbar"><span class="muted mini">${names.length} Schedulable class(es) found. Times are in the scheduling user's time zone.</span><span class="grow"></span><button class="btn primary" data-a="dosched">⏱ Schedule</button></div></div>`;
+    box.querySelector('[data-s="preset"]').onchange = (e) => { if (e.target.value) box.querySelector('[data-s="cron"]').value = e.target.value; };
+  }
+  async function schedule() {
+    const box = el('schedform'); const v = (k) => box.querySelector(`[data-s="${k}"]`).value.trim();
+    const cls = v('cls'); const name = v('name') || `${cls} ${new Date().toISOString().slice(0, 16)}`; const cron = v('cron');
+    if (!/^[A-Za-z]\w*$/.test(cls)) { toast('Pick a class name', 'bad'); return; }
+    if (!/^[\w*?,/#\-\s]+$/.test(cron) || cron.split(/\s+/).length < 6) { toast('A cron needs 6 or 7 parts: seconds minutes hours day month weekday (year)', 'bad'); return; }
+    if (!(await confirmWrite(conn, `Schedule ${cls} as "${name}" (${cron})?`))) return;
+    try {
+      const r = await conn.executeAnonymous(`System.schedule('${name.replace(/[\\']/g, '')}', '${cron}', new ${cls}());`);
+      if (!r.compiled || !r.success) throw new Error(r.compileProblem || r.exceptionMessage || 'Schedule failed');
+      toast('Scheduled', 'ok'); box.innerHTML = ''; refresh();
+    } catch (e) { toast(e.message, 'bad'); }
   }
 
   async function abort(id, cron) {
@@ -76,6 +105,8 @@ export function mount(root, ctx) {
     const ab = e.target.closest('[data-abort]');
     if (ab) { abort(ab.dataset.abort, !!ab.dataset.cron); return; }
     if (e.target.closest('[data-a="refresh"]')) refresh();
+    if (e.target.closest('[data-a="sched"]')) schedForm();
+    if (e.target.closest('[data-a="dosched"]')) schedule();
   });
   refresh();
   return { unmount() { clearInterval(timer); } };

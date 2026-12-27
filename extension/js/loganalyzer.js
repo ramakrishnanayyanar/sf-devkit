@@ -214,6 +214,35 @@ export function timelineSvg(parsed, width = 1100) {
 }
 
 /** Renders the analysis into el. */
+/**
+ * The log as a story: what ran, in order, in plain words, with time and rows. Code units, flows, validation rules,
+ * SOQL, DML and callouts (methods are skipped unless slow), nested up to 3 levels. Pure.
+ */
+export function logStory(parsed, { slowNs = 5e6, max = 300 } = {}) {
+  const out = [];
+  const say = (n) => {
+    if (n.type === 'unit') return `▶ ${n.name}`;
+    if (n.type === 'flow') return `🌊 Flow ${n.name}`;
+    if (n.type === 'rule') return `${n.failed ? '⛔' : '✔'} Validation rule ${n.name}${n.failed ? ' failed' : ''}`;
+    if (n.type === 'soql') return `🔍 SOQL ${String(n.query || '').slice(0, 140)} → ${n.rows ?? 0} row(s)`;
+    if (n.type === 'dml') return `💾 ${n.op || 'DML'} ${n.object || ''} (${n.rows || 0} row(s))`;
+    if (n.type === 'callout') return `🌐 Callout ${n.method || ''} ${n.endpoint || ''}${n.status ? ` → ${n.status}` : ''}`;
+    if (n.type === 'workflow') return `⚙️ Workflow ${n.name}`;
+    if (n.type === 'method') return `🐢 Slow method ${n.name}`;
+    return '';
+  };
+  const walk = (n, level) => {
+    for (const c of n.children) {
+      if (out.length >= max) return;
+      const keep = c.type !== 'system' && (c.type !== 'method' || c.dur >= slowNs);
+      if (keep) { const text = say(c); if (text) out.push({ level, text, ms: c.dur / 1e6, line: c.line || '', start: c.start / 1e6 }); }
+      walk(c, keep ? Math.min(level + 1, 3) : level);
+    }
+  };
+  walk(parsed.root, 0);
+  return out;
+}
+
 export function renderAnalysis(el, body) {
   const p = parseLog(body);
   const lim = p.limits['(default)'] || Object.values(p.limits)[0] || {};
@@ -236,6 +265,7 @@ export function renderAnalysis(el, body) {
       ${card('Heap (bytes)', used('heap size'), hot('heap size'))}
       ${card('Errors', p.errors.length, p.errors.length > 0)}
     </div>
+    <details open><summary><b>📖 Story</b> <span class="muted mini">what ran, in order</span></summary><div class="log-story">${logStory(p).map((x) => `<div class="ls-${x.level}"><span class="ls-t">${x.start.toFixed(0)} ms</span> ${escH(x.text)} <span class="muted mini">${x.ms >= 1 ? `${x.ms.toFixed(0)} ms` : ''}${x.line ? ` · line ${x.line}` : ''}</span></div>`).join('') || '<div class="muted">Nothing to tell: set Apex Code to FINE or higher.</div>'}</div></details>
     <h3>Where the time went</h3>
     <div class="table-wrap"><table class="grid"><thead><tr><th>Type</th><th>Own time</th><th>Share</th></tr></thead><tbody>
       ${where.map((w) => tr([escH(w.label), fmtMs(w.ns), `${(w.share * 100).toFixed(1)}%`])).join('') || tr(['—', '', ''])}</tbody></table></div>

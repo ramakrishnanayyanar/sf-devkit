@@ -60,7 +60,7 @@ export function writeBlockReason({ readOnlyProduction, isProduction, method = 'G
   if (!readOnlyProduction || !isProduction) return '';
   const blocked = soapBody !== undefined
     ? !READ_SOAP.test(soapBody.trim())
-    // Bulk API 2.0 query jobs (create / abort) only read data.
-    : (method.toUpperCase() !== 'GET' && !validateOnly && !/\/jobs\/query(\/\w+)?\/?$/.test(path)) || /\/executeAnonymous\b/i.test(path);
+    // Bulk API 2.0 query jobs (create / abort) and Data Cloud SQL queries only read data.
+    : (method.toUpperCase() !== 'GET' && !validateOnly && !/\/jobs\/query(\/\w+)?\/?$|\/ssot\/query(-sql|v2)\/?$/.test(path)) || /\/executeAnonymous\b/i.test(path);
   return blocked ? 'Read-only in production: SF DevKit cannot change this org (company policy or your Production lock). Validation (check-only) deploys and all read tools still work.' : '';
 }

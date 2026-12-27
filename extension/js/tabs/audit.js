@@ -1,5 +1,5 @@
-import { $, esc, fmtDate, spinner, errorBox, empty, table, toCSV, download, stamp, debounce } from '../util.js';
-import { auditSoql, riskTags, summarize, RISK } from '../audit.js';
+import { $, esc, fmtDate, spinner, errorBox, empty, table, toCSV, download, stamp, debounce, modal } from '../util.js';
+import { auditSoql, riskTags, summarize, RISK, accessChanges } from '../audit.js';
 
 const LIMIT = 2000;
 
@@ -24,6 +24,7 @@ export function mount(root, ctx) {
       <select data-el="risk" title="Risk area"><option value="">All changes</option><option value="!">⚠ Access, security & users only</option>${RISK.map((r) => `<option value="${r.tag}">${r.tag}</option>`).join('')}</select>
       <button class="btn" data-a="clear">Clear filters</button>
       <button class="btn" data-a="csv">⬇ CSV</button>
+      <button class="btn" data-a="access" title="Who gained or lost which access in the dates above: permission sets, groups, profiles, roles, licences, permissions">🔐 Access changes</button>
     </div>
     <div data-el="sum"></div>
     <div data-el="out">${spinner()}</div>`;
@@ -130,6 +131,16 @@ export function mount(root, ctx) {
       el('q').value = ''; el('risk').value = ''; el('user').value = ''; el('section').value = ''; el('deleg').checked = false;
       el('days').value = '7'; el('range').hidden = true;
       refresh();
+    }
+    if (a.dataset.a === 'access') {
+      const list = accessChanges(rows);
+      const n = (d) => list.filter((x) => x.direction === d).length;
+      const body = modal('🔐 Access changes', !rows.length ? '<p>Load the audit trail first (Apply).</p>' : `<p class="muted">From the ${rows.length.toLocaleString()} audit entries loaded for the dates above. Salesforce keeps 180 days.</p>
+        <div class="cards small"><div class="card warn"><div class="v">${n('gained')}</div><div class="l">⬆ access gained</div></div><div class="card"><div class="v">${n('lost')}</div><div class="l">⬇ access removed</div></div><div class="card"><div class="v">${n('changed')}</div><div class="l">other access changes</div></div></div>
+        ${list.length ? table([{ key: 'date', label: 'When', render: (x) => esc(fmtDate(x.date)) }, { key: 'direction', label: '', render: (x) => ({ gained: '⬆ Gained', lost: '⬇ Removed', changed: '↔ Changed' })[x.direction] }, { key: 'what', label: 'Kind' }, { key: 'text', label: 'Change' }, { key: 'by', label: 'Changed by' }], list, { maxRows: 2000, rowAttrs: (x) => (x.direction === 'gained' ? 'class="row-warn"' : '') }) : '<div class="ok-box">No access changes in these dates.</div>'}
+        <div class="toolbar"><span class="grow"></span><button class="btn sm" data-acsv>⬇ CSV</button></div>`);
+      body.querySelector('[data-acsv]')?.addEventListener('click', () => download(`access_changes_${stamp()}.csv`, toCSV(['date', 'direction', 'what', 'text', 'by'], list)));
+      return;
     }
     if (a.dataset.a === 'csv') {
       download(`setup_audit_${stamp()}.csv`, toCSV([{ key: 'date', label: 'Date' }, { key: 'user', label: 'User' }, { key: 'delegate', label: 'Logged in as' }, { key: 'section', label: 'Section' }, { key: 'action', label: 'Action' }, { key: 'display', label: 'Change' }, { key: 'area', label: 'Area' }],

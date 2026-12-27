@@ -2,6 +2,8 @@ import { $, esc, spinner, errorBox, empty, modal, toast, load as loadPref, save 
 import { readZip, base64ToBlob } from '../zip.js';
 import { downloadXlsx } from '../xlsx.js';
 import { diffHtml } from '../diff.js';
+import { apexPackage, deployFiles } from '../automation.js';
+import { confirmWrite } from '../guard.js';
 
 // Text sources come from SOQL; definitions (pages, flows, objects…) from a Metadata API retrieve of their XML.
 const md = (group, label, icon, mdType, folder, link, off = false) => ({ group, label, icon, mdType, folder, link, off });
@@ -213,11 +215,36 @@ export function mount(root, ctx) {
   function replacePreview() {
     const rep = el('rep').value;
     const hits = results.filter((r) => r.key === 'apex' || r.key === 'trigger').flatMap((r) => r.items || []);
-    const body = modal(`🔁 Replace “${el('q').value}” with “${rep}”`, `<p class="note">Preview only: nothing is saved. Open a file in the Code Editor to make and save the change there.</p>${hits.map((it) => {
-      const after = it.text.replace(g(lastRe), rep);
-      return `<div class="srch-card"><div class="srch-ch"><b>${esc(it.name)}</b><span class="muted mini">${it.count} change(s)</span><span class="grow"></span><button class="btn sm" data-edit-arg="${esc(it.edit)}">✏️ Open in Code Editor</button></div>${diffHtml(it.text, after, 'Now', 'After replace')}</div>`;
-    }).join('')}`);
-    body.addEventListener('click', (e) => { const b = e.target.closest('[data-edit-arg]'); if (b) { body.closest('.modal')?.remove(); ctx.go('codeedit', { arg: b.dataset.editArg }); } });
+    const body = modal(`🔁 Replace “${el('q').value}” with “${rep}”`, `<p class="note">Tick the files to change, then ✔ Validate (check only, nothing saved) or 🚀 Save to org. All ticked files go in one deploy: if one fails, none is saved.${conn.isProduction ? ' In PRODUCTION, Salesforce runs your tests for it.' : ''}</p>
+      <div class="toolbar"><label class="chk"><input type="checkbox" data-rall checked> All ${hits.length}</label><span class="grow"></span><button class="btn sm" data-rapply="check">✔ Validate</button><button class="btn sm danger" data-rapply="save">🚀 Save to org</button></div><div data-rout></div>
+      ${hits.map((it, i) => {
+    const after = it.text.replace(g(lastRe), rep);
+    return `<div class="srch-card"><div class="srch-ch"><label class="chk"><input type="checkbox" data-ri="${i}" checked> <b>${esc(it.name)}</b></label><span class="muted mini">${it.count} change(s)</span><span class="grow"></span><button class="btn sm" data-edit-arg="${esc(it.edit)}">✏️ Open in Code Editor</button></div>${diffHtml(it.text, after, 'Now', 'After replace')}</div>`;
+  }).join('')}`);
+    body.addEventListener('change', (e) => { if (e.target.matches('[data-rall]')) body.querySelectorAll('[data-ri]').forEach((x) => { x.checked = e.target.checked; }); });
+    body.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-edit-arg]'); if (b) { body.closest('.modal')?.remove(); ctx.go('codeedit', { arg: b.dataset.editArg }); return; }
+      const ap = e.target.closest('[data-rapply]'); if (!ap) return;
+      const pick = [...body.querySelectorAll('[data-ri]:checked')].map((x) => hits[+x.dataset.ri]);
+      if (!pick.length) { toast('Tick at least one file', 'info'); return; }
+      const checkOnly = ap.dataset.rapply === 'check';
+      if (!checkOnly && !(await confirmWrite(conn, `Save the replace in ${pick.length} file(s) to ${conn.org?.Name || conn.host}${conn.isProduction ? ' (PRODUCTION)' : ''}?`))) return;
+      const out = body.querySelector('[data-rout]');
+      out.innerHTML = spinner('Reading the files and deploying…');
+      try {
+        // Each file keeps its own API version (and a trigger its status); the body is the one shown in the preview.
+        const names = (kind) => pick.filter((it) => it.edit.startsWith(`${kind}:`)).map((it) => it.edit.slice(kind.length + 1));
+        const q = async (obj, list, f) => (list.length ? (await conn.query(`SELECT Name, ApiVersion${f} FROM ${obj} WHERE NamespacePrefix = null AND Name IN ('${list.map((n) => n.replace(/'/g, '')).join("','")}')`, { tooling: true })).records : []);
+        const [cls, trg] = await Promise.all([q('ApexClass', names('apex'), ''), q('ApexTrigger', names('trigger'), ', Status')]);
+        const bodyOf = (kind, n) => { const it = pick.find((x) => x.edit === `${kind}:${n}`); return it.text.replace(g(lastRe), rep); };
+        const files = apexPackage(cls.map((c) => ({ name: c.Name, apiVersion: c.ApiVersion, body: bodyOf('apex', c.Name) })), trg.map((t) => ({ name: t.Name, apiVersion: t.ApiVersion, active: t.Status !== 'Inactive', body: bodyOf('trigger', t.Name) })), conn.apiVersion);
+        const r = await deployFiles(conn, files, { checkOnly, name: 'replace.zip', onStatus: (m) => { out.innerHTML = spinner(m); } });
+        const ok = /^Succeeded/.test(r.status);
+        out.innerHTML = ok ? `<div class="ok-box">✅ ${checkOnly ? 'Validated: it compiles and deploys. Click 🚀 Save to org to keep it.' : `Saved ${pick.length} file(s). Search again to see the new text.`}</div>`
+          : `<div class="error-box">❌ ${esc(r.status)}${r.failures.size ? `<ul>${[...r.failures].map(([n, p]) => `<li><b>${esc(n)}</b>: ${esc(p)}</li>`).join('')}</ul>` : ''}</div>`;
+        if (ok && !checkOnly) { Object.keys(cache).forEach((k) => { delete cache[k]; }); }
+      } catch (err) { out.innerHTML = errorBox(err); }
+    });
   }
 
   root.addEventListener('click', (e) => {

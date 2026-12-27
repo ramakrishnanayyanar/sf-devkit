@@ -45,3 +45,26 @@ export function mergeRecord(a, b) {
   }
   return a;
 }
+
+/**
+ * FIELDS(ALL) / FIELDS(CUSTOM) only work with LIMIT 200 or less, and never in the Bulk API.
+ * Swap them for the object's real field names so any LIMIT works. Returns null when nothing needs changing. Pure.
+ * fields: describe().fields.  always: expand even with a small LIMIT (for the Bulk API).
+ */
+export function expandFields(soql, fields, always = false) {
+  const m = String(soql).match(/^(\s*SELECT\s+)([\s\S]+?)(\s+FROM\s+\w+\b)([\s\S]*)$/i);
+  if (!m || !/\bFIELDS\s*\(\s*(ALL|CUSTOM)\s*\)/i.test(m[2])) return null;
+  const lim = m[4].match(/\bLIMIT\s+(\d+)/i);
+  if (!always && lim && Number(lim[1]) <= 200) return null;
+  // Compound address / location fields are left out: their parts are fields of their own.
+  const plain = fields.filter((f) => f.type !== 'address' && f.type !== 'location');
+  const out = []; const seen = new Set();
+  const add = (n) => { const k = n.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(n); } };
+  for (const item of topLevel(m[2])) {
+    const fx = item.match(/^FIELDS\s*\(\s*(ALL|CUSTOM|STANDARD)\s*\)$/i);
+    if (!fx) { add(item); continue; }
+    const kind = fx[1].toUpperCase();
+    plain.filter((f) => kind === 'ALL' || (kind === 'CUSTOM' ? f.custom : !f.custom)).forEach((f) => add(f.name));
+  }
+  return `${m[1]}${out.join(', ')}${m[3]}${m[4]}`;
+}

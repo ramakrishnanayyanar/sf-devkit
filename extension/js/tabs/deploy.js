@@ -1,16 +1,54 @@
-import { $, esc, arr, spinner, errorBox, statusBadge, bar, pct, fmtDuration, toast, table, modal } from '../util.js';
+import { $, esc, arr, spinner, errorBox, statusBadge, bar, pct, fmtDuration, toast, table, modal, load, save, download, stamp } from '../util.js';
+import { diffLines } from '../diff.js';
 import { explainHtml } from '../explainer.js';
-import { analyzeDeployZip } from '../zip.js';
+import { analyzeDeployZip, base64ToBlob } from '../zip.js';
+import { parsePackageXml } from '../mdtypes.js';
 import { previewDeploy } from '../deploypreview.js';
 import { diffHtml } from '../diff.js';
 import { confirmWrite } from '../guard.js';
 import { aiFixButton } from '../ai.js';
 import { openButton } from '../errors.js';
-import { deployRisks } from '../deployrisk.js';
+import { deployRisks, riskScore } from '../deployrisk.js';
 import { analyzeApex, sevRank } from '../apexlint.js';
+import { ranges, linesWithState } from './coverage.js';
+import { doneAlert } from '../donealert.js';
 import { scheduleQuickDeploy, scheduledHtml, cancelScheduled } from '../schedule.js';
 
 const DONE = /^(Succeeded|SucceededPartial|Failed|Canceled)$/;
+
+/**
+ * Per-class coverage from a deploy's runTestResult.codeCoverage. Pure.
+ * Classes and triggers in the deploy zip come first (their line numbers match the code being deployed), then the lowest coverage.
+ */
+export function deployCoverage(rtr, deployed = []) {
+  const mine = new Set(deployed.map((n) => n.toLowerCase()));
+  return arr(rtr && rtr.codeCoverage).map((c) => {
+    const total = Number(c.numLocations) || 0;
+    const unc = arr(c.locationsNotCovered).map((l) => Number(l.line)).filter(Boolean);
+    const uncovered = [...new Set(unc)].sort((a, b) => a - b);
+    const nUnc = Number(c.numLocationsNotCovered) || uncovered.length;
+    return { name: (c.namespace ? `${c.namespace}__` : '') + c.name, type: c.type || 'Class', total, uncovered, covered: total - nUnc,
+      pct: total ? Math.floor(((total - nUnc) / total) * 100) : 100, inDeploy: mine.has(String(c.name).toLowerCase()) };
+  }).sort((a, b) => (b.inDeploy - a.inDeploy) || (a.pct - b.pct) || a.name.localeCompare(b.name));
+}
+
+/** Line numbers (in the new text) that are new or changed compared with the old text. Pure. null when too big to compare. */
+export function changedLines(oldText, newText) {
+  if (!oldText) return null; // a new class: every line is new
+  const d = diffLines(oldText, newText);
+  return d ? new Set(d.filter((x) => x.t === '+').map((x) => x.b)) : null;
+}
+
+/** Keeps the last 5 coverage numbers per class; returns { hist, prev: Map name -> previous pct }. Pure. */
+export function addCoverageHistory(hist, rows, when) {
+  const h = { ...(hist || {}) }; const prev = new Map();
+  for (const r of rows) {
+    const k = r.name.toLowerCase(); const list = h[k] || [];
+    if (list.length) prev.set(r.name, list[0].pct);
+    h[k] = [{ when, pct: r.pct }, ...list].slice(0, 5);
+  }
+  return { hist: h, prev };
+}
 
 export function mount(root, ctx) {
   const { conn } = ctx;
@@ -27,6 +65,7 @@ export function mount(root, ctx) {
       <input type="file" accept=".zip" data-el="file" hidden>
       <div class="drop-in">📦 <b>Drop deployment .zip here</b> or click to choose<br><span class="muted">Same zip you use with Workbench / ANT / sf CLI (mdapi format)</span></div>
     </label>
+    <div data-el="progress"></div>
     <div data-el="summary"></div>
     <div class="form-grid" data-el="opts" hidden>
       <label>Test level
@@ -46,13 +85,13 @@ export function mount(root, ctx) {
         <label class="chk"><input type="checkbox" data-el="ignoreWarnings"> Ignore warnings</label>
         <label class="chk"><input type="checkbox" data-el="rollback" checked ${prod ? 'disabled' : ''}> Rollback on error</label>
         <label class="chk"><input type="checkbox" data-el="purge"> Purge on delete (sandbox)</label>
+        <label class="chk" title="Before deploying, download what the org has now for every component in the zip, so you can deploy it back if something goes wrong"><input type="checkbox" data-el="backup" checked> 💾 Save a rollback zip first</label>
       </div>
       <div class="wide row">
         <button class="btn primary" data-a="validate" type="button">✔ Validate (check only)</button>
         <button class="btn danger" data-a="deploy" type="button">🚀 Deploy now</button>
       </div>
     </div>
-    <div data-el="progress"></div>
     <div data-el="sched"></div>`;
 
   const el = (n) => $(`[data-el="${n}"]`, root);
@@ -81,6 +120,7 @@ export function mount(root, ctx) {
           <div class="tags">${rows || '<span class="muted">No components detected</span>'}</div>
           <div data-el="risk"></div>
           <div data-el="codecheck"></div>
+          <div data-el="covcheck"></div>
           ${info.testClasses.length ? `<div class="note">Test classes in zip: ${esc(info.testClasses.join(', '))}</div>` : ''}
           <div class="toolbar"><button class="btn" data-pv="run">🔍 Preview changes in this org</button><span class="muted mini">See what is new, what changes and what stays the same before you deploy. Nothing is deployed.</span></div>
           <div data-pv="out"></div>
@@ -90,11 +130,52 @@ export function mount(root, ctx) {
       await detectTests(true);
       drawRisk();
       drawCodeCheck();
+      drawCovCheck();
     } catch (e) {
       el('summary').innerHTML = errorBox(e);
       el('opts').hidden = true;
       file = null;
     }
+  }
+
+  // Before deploying: each class / trigger in the zip with its coverage in the org now, and the tests that cover it today.
+  let orgBodies = new Map(); // lower-case name -> body in the org (for "your changed lines" after the run)
+  async function drawCovCheck() {
+    const box = el('covcheck');
+    const code = (info?.sources || []).filter((x) => !(x.kind === 'class' && /@\s*istest\b/i.test(x.body)));
+    if (!box || !code.length) return;
+    box.innerHTML = spinner('Checking coverage in the org…');
+    try {
+      const names = (k) => code.filter((x) => x.kind === k).map((x) => `'${x.name.replace(/\W/g, '')}'`).join(',');
+      const ns = "NamespacePrefix = null";
+      const [cls, trg] = await Promise.all([
+        names('class') ? conn.query(`SELECT Id, Name, Body FROM ApexClass WHERE ${ns} AND Name IN (${names('class')})`, { tooling: true }) : { records: [] },
+        names('trigger') ? conn.query(`SELECT Id, Name, Body FROM ApexTrigger WHERE ${ns} AND Name IN (${names('trigger')})`, { tooling: true }) : { records: [] },
+      ]);
+      const inOrg = [...cls.records, ...trg.records];
+      orgBodies = new Map(inOrg.map((x) => [x.Name.toLowerCase(), x.Body]));
+      const ids = inOrg.map((x) => `'${x.Id}'`).join(',');
+      const [agg, per] = ids ? await Promise.all([
+        conn.query(`SELECT ApexClassOrTriggerId, NumLinesCovered, NumLinesUncovered FROM ApexCodeCoverageAggregate WHERE ApexClassOrTriggerId IN (${ids})`, { tooling: true }),
+        conn.query(`SELECT ApexClassOrTriggerId, ApexTestClass.Name FROM ApexCodeCoverage WHERE ApexClassOrTriggerId IN (${ids})`, { tooling: true }),
+      ]) : [{ records: [] }, { records: [] }];
+      const covById = new Map(agg.records.map((a) => [a.ApexClassOrTriggerId, a]));
+      const testsById = new Map();
+      for (const p of per.records) { const n = p.ApexTestClass?.Name; if (n) (testsById.get(p.ApexClassOrTriggerId) || testsById.set(p.ApexClassOrTriggerId, new Set()).get(p.ApexClassOrTriggerId)).add(n); }
+      const rows = code.map((c) => {
+        const o = inOrg.find((x) => x.Name.toLowerCase() === c.name.toLowerCase());
+        const a = o && covById.get(o.Id); const t = a ? a.NumLinesCovered + a.NumLinesUncovered : 0;
+        return { name: c.name, kind: c.kind === 'class' ? 'Class' : 'Trigger', status: o ? 'Changed' : 'New', pct: t ? Math.floor((a.NumLinesCovered / t) * 100) : null, tests: o ? [...(testsById.get(o.Id) || [])] : [] };
+      });
+      const allTests = [...new Set(rows.flatMap((r) => r.tests))].sort();
+      box.innerHTML = `<h4>🧪 Coverage before you deploy</h4>
+        ${table([{ key: 'name', label: 'Class / Trigger' }, { key: 'kind', label: 'Type' }, { key: 'status', label: 'In the org' },
+    { key: 'pct', label: 'Coverage now', render: (r) => (r.pct == null ? '<span class="muted">—</span>' : `<span class="badge ${r.pct >= 75 ? 'ok' : 'bad'}">${r.pct}%</span>`) },
+    { key: 'tests', label: 'Tests that cover it today', render: (r) => (r.tests.length ? esc(r.tests.join(', ')) : `<span class="err-n">${r.status === 'New' ? 'New code: add a test for it' : 'No test covers it'}</span>`) }], rows)}
+        ${allTests.length ? `<div class="toolbar"><button class="btn sm" data-a="usetests">Use these ${allTests.length} test(s)</button><span class="muted mini">${esc(allTests.join(', '))}</span></div>` : ''}
+        <p class="muted mini">Coverage is from the last test run in this org, for the version there now. Your new code can change it.</p>`;
+      box.dataset.tests = allTests.join(', ');
+    } catch (e) { box.innerHTML = `<p class="muted mini">Coverage could not be read: ${esc(e.message)}</p>`; }
   }
 
   // Pre-deploy code check: the Code Analyzer's Apex rules on the classes and triggers in the zip. A warning, not a block.
@@ -118,7 +199,8 @@ export function mount(root, ctx) {
     const runTests = el('tests').value.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
     const risks = deployRisks(info, { prod, testLevel: levelSel.value, runTests });
     const icon = { high: '🔴', medium: '🟠', low: '🔵' };
-    box.innerHTML = `<h4>Before you validate</h4>${risks.length ? risks.map((r) => `<div class="note">${icon[r.severity]} ${esc(r.text)}</div>`).join('') : '<div class="ok-box">✅ Nothing risky stands out in this zip.</div>'}`;
+    const rs = riskScore(risks);
+    box.innerHTML = `<div class="dep-score ${rs.level}"><b>${rs.label}</b><span class="dep-meter"><span style="width:${Math.max(4, rs.score)}%"></span></span><span class="muted mini">${rs.score} / 100 · ${risks.length} thing(s) to check${prod ? ' · PRODUCTION' : ''}</span></div><h4>Before you validate</h4>${risks.length ? risks.map((r) => `<div class="note">${icon[r.severity]} ${esc(r.text)}</div>`).join('') : '<div class="ok-box">✅ Nothing risky stands out in this zip.</div>'}`;
   }
   levelSel.addEventListener('change', drawRisk);
   el('tests').addEventListener('input', drawRisk);
@@ -204,6 +286,21 @@ export function mount(root, ctx) {
     };
     if (testLevel) deployOptions.testLevel = testLevel;
     if (testLevel === 'RunSpecifiedTests') deployOptions.runTests = runTests;
+    if (!checkOnly && el('backup').checked) {
+      // Rollback zip: the org's current version of each component in package.xml, deployable back as it is.
+      const types = parsePackageXml(info.packageXml || '');
+      if (Object.keys(types).length) {
+        el('progress').innerHTML = spinner('Saving a rollback zip of what the org has now…');
+        try {
+          const rb = await conn.retrievePackage(types, (st) => { el('progress').innerHTML = spinner(`Saving a rollback zip… ${st}`); });
+          const name = `rollback_${(conn.org?.Name || conn.host).replace(/[^\w.-]+/g, '-')}_${stamp()}.zip`;
+          download(name, base64ToBlob(rb.zipBase64), 'application/zip');
+          toast(`💾 ${name} downloaded${rb.messages.length ? ` (${rb.messages.length} component(s) are new and not in it)` : ''}. Deploy it back to undo.`, 'ok');
+        } catch (e) {
+          if (!confirm(`Could not save the rollback zip (${e.message}). Deploy anyway?`)) { el('progress').innerHTML = ''; return; }
+        }
+      }
+    }
     el('progress').innerHTML = spinner(checkOnly ? 'Starting validation…' : 'Starting deployment…');
     try {
       const r = await conn.deployZip(file, deployOptions);
@@ -213,18 +310,39 @@ export function mount(root, ctx) {
 
   function track(id) {
     clearInterval(timer);
+    let seenLive = false;
     const poll = async () => {
       try {
         const r = await conn.deployDetail(id);
-        render(id, r.deployResult || {});
-        if (DONE.test((r.deployResult || {}).status || '')) clearInterval(timer);
+        const d = r.deployResult || {};
+        render(id, d);
+        if (!DONE.test(d.status || '')) seenLive = true;
+        else {
+          clearInterval(timer);
+          if (seenLive) doneAlert(d.status === 'Succeeded', `${d.checkOnly ? 'Validation' : 'Deploy'} ${d.status === 'Succeeded' ? 'passed' : (d.status || '').toLowerCase()}`);
+        }
       } catch (e) { el('progress').innerHTML = errorBox(e); clearInterval(timer); }
     };
     poll();
     timer = setInterval(poll, 3000);
   }
 
+  const covPrev = new Map(); // deploy id -> Map(name -> pct of the previous validation)
+  let curId = '';
+  async function keepHistory(id, rtr) {
+    if (covPrev.has(id)) return;
+    const rows = deployCoverage(rtr, []);
+    if (!rows.length) return;
+    covPrev.set(id, new Map());
+    const key = `deployCoverage:${conn.host}`;
+    const { hist, prev } = addCoverageHistory(await load(key, {}).catch(() => ({})), rows, Date.now());
+    covPrev.set(id, prev);
+    await save(key, hist).catch(() => {});
+    const w = curId === id && el('progress').querySelector('[data-covwrap]');
+    if (w && prev.size) w.innerHTML = coverageHtml(rtr); // re-draw with the ▲▼ trend (only when there is history)
+  }
   function render(id, d) {
+    curId = id;
     const det = d.details || {};
     const fails = arr(det.componentFailures);
     const rtr = det.runTestResult || {};
@@ -234,26 +352,61 @@ export function mount(root, ctx) {
     const tPct = pct(Number(d.numberTestsCompleted) || 0, Number(d.numberTestsTotal) || 0);
     const dur = d.startDate ? (d.completedDate ? new Date(d.completedDate) : new Date()) - new Date(d.startDate) : null;
     const canQuick = d.checkOnly && d.status === 'Succeeded';
+    const live = !DONE.test(d.status || '');
+    // While it runs: moving bars (a plain 0% bar looked red and stuck). Done: the usual coloured bars.
+    const pbar = (p) => (live ? `<div class="bar live"><span style="width:${Math.max(4, Math.min(100, p ?? 0))}%"></span></div>` : bar(p ?? 0));
+    const first = el('progress').dataset.id !== id;
+    el('progress').dataset.id = id;
     el('progress').innerHTML = `
-      <div class="detail">
+      <div class="detail${live ? ' dep-live' : ''}">
+        ${live ? `<div class="dep-now"><span class="dep-spin" aria-hidden="true"></span><b>${d.checkOnly ? 'Validating' : 'Deploying'}…</b> <span class="muted">${esc(d.stateDetail || d.status || 'Queued')}</span></div>` : ''}
         <div class="detail-head"><div>
           <h3>${statusBadge(d.status)} ${d.checkOnly ? 'Validation' : 'Deployment'} <code>${esc(id)}</code></h3>
           <div class="meta">${esc(d.stateDetail || '')} ${dur ? '· ' + esc(fmtDuration(dur)) : ''}</div></div>
           <div class="actions">
-            ${canQuick ? '<button class="btn primary sm" data-a="quick">⚡ Quick Deploy</button><button class="btn sm" data-a="schedule">⏰ Schedule</button>' : ''}
+            ${canQuick && !quickLeft(d.completedDate, Date.now()).expired ? '<button class="btn primary sm" data-a="quick">⚡ Quick Deploy</button><button class="btn sm" data-a="schedule">⏰ Schedule</button>' : ''}
             ${!DONE.test(d.status || '') ? '<button class="btn danger sm" data-a="cancel">Cancel</button>' : ''}
             <button class="btn sm" data-a="open">Open full report</button>
           </div></div>
-        <div class="prog"><span>Components ${esc(d.numberComponentsDeployed ?? 0)}/${esc(d.numberComponentsTotal ?? 0)}${d.numberComponentErrors ? ` · <b class="err-n">${d.numberComponentErrors} errors</b>` : ''}</span>${bar(cPct ?? 0)}</div>
-        <div class="prog"><span>Tests ${esc(d.numberTestsCompleted ?? 0)}/${esc(d.numberTestsTotal ?? 0)}${d.numberTestErrors ? ` · <b class="err-n">${d.numberTestErrors} failures</b>` : ''}</span>${bar(tPct ?? 0)}</div>
-        ${canQuick ? '<div class="ok-box">✅ Validation passed. Click ⚡ Quick Deploy to deploy without running tests again (available for about 10 days, if tests ran).</div>' : ''}
+        <div class="prog"><span>Components ${esc(d.numberComponentsDeployed ?? 0)}/${esc(d.numberComponentsTotal ?? 0)}${d.numberComponentErrors ? ` · <b class="err-n">${d.numberComponentErrors} errors</b>` : ''}</span>${pbar(cPct)}</div>
+        <div class="prog"><span>Tests ${esc(d.numberTestsCompleted ?? 0)}/${esc(d.numberTestsTotal ?? 0)}${d.numberTestErrors ? ` · <b class="err-n">${d.numberTestErrors} failures</b>` : ''}</span>${pbar(tPct)}</div>
+        ${canQuick ? quickBox(quickLeft(d.completedDate, Date.now())) : ''}
         ${d.errorMessage ? `<div class="error-box">${esc(d.errorMessage)}</div>${explainHtml(d.errorMessage, esc)}` : ''}
         ${fails.map((c) => `<div class="fail"><div class="fail-h"><span class="tag">${esc(c.componentType || '')}</span> <b>${esc(c.fullName || c.fileName || '')}</b> ${c.lineNumber ? `<span class="muted">line ${esc(c.lineNumber)}</span>` : ''}</div><pre class="msg">${esc(c.problem || '')}</pre>${explainHtml(c.problem, esc)}${aiFixButton({ type: c.componentType, name: c.fullName, line: c.lineNumber, message: c.problem })}${openButton(c, esc)}</div>`).join('')}
         ${tFails.map((t) => `<div class="fail"><div class="fail-h"><b>${esc(t.name)}.${esc(t.methodName)}</b></div><pre class="msg">${esc(t.message || '')}${t.stackTrace ? '\n\n' + esc(t.stackTrace) : ''}</pre>${explainHtml(t.message, esc)}${openButton(t, esc)}${aiFixButton({ type: 'ApexClass', name: t.name, message: `${t.name}.${t.methodName}: ${t.message || ''}\n${t.stackTrace || ''}` })}</div>`).join('')}
         ${covWarn.map((w) => `<div class="fail"><b>${esc(w.name || 'Coverage')}</b><pre class="msg">${esc(w.message)}</pre>${explainHtml(w.message, esc)}</div>`).join('')}
+        <div data-covwrap>${coverageHtml(rtr)}</div>
       </div>`;
+    if (DONE.test(d.status || '') && arr(rtr.codeCoverage).length) keepHistory(id, rtr);
+    if (first) el('progress').scrollIntoView({ behavior: 'smooth', block: 'start' }); // the running deploy, above the package table
     el('progress').dataset.id = id;
   }
+
+  // Coverage of every class the tests touched; the ones being deployed open with their code and the uncovered lines in red.
+  function coverageHtml(rtr) {
+    const rows = deployCoverage(rtr, (info?.sources || []).map((x) => x.name));
+    if (!rows.length) return '';
+    const prev = covPrev.get(curId) || new Map();
+    const src = new Map((info?.sources || []).map((x) => [x.name.toLowerCase(), x.body]));
+    const low = rows.filter((r) => r.pct < 75).length;
+    const one = (r) => {
+      const body = src.get(r.name.toLowerCase());
+      // Your changed lines: new or edited compared with the org's version (all lines when the class is new).
+      const chg = body ? changedLines(orgBodies.get(r.name.toLowerCase()), body) : null;
+      const chgUnc = chg ? r.uncovered.filter((n) => chg.has(n)) : [];
+      const code = body ? `${chg ? `<p class="mini">✏️ You changed or added <b>${chg.size}</b> line(s)${chgUnc.length ? `; <b class="err-n">${chgUnc.length} of your executable changed lines are not covered</b>: ${esc(ranges(chgUnc))}` : '; all of the executable ones are covered ✅'}.</p>` : ''}
+        <label class="chk mini"><input type="checkbox" data-onlyunc> Show only uncovered lines</label>
+        <pre class="cov-src">${linesWithState(body, { covered: new Set(), uncovered: new Set(r.uncovered) }).map((l) => `<div class="cl ${l.state}${chg && chg.has(l.n) ? ' chg' : ''}"${chg && chg.has(l.n) ? ' title="Changed in this deploy"' : ''}><span class="ln">${l.n}</span><span class="lt">${esc(l.text) || ' '}</span></div>`).join('')}</pre>`
+        : '<p class="muted mini">The code is not in this deploy, so only the line numbers are shown (they refer to the version in the org).</p>';
+      return `<details class="dep-cov"${r.inDeploy && r.uncovered.length ? ' open' : ''}><summary><span class="badge ${r.pct >= 75 ? 'ok' : 'bad'}">${r.pct}%</span>${prev.has(r.name) && prev.get(r.name) !== r.pct ? `<span class="mini ${r.pct > prev.get(r.name) ? 'ok-n' : 'err-n'}" title="Last validation: ${prev.get(r.name)}%">${r.pct > prev.get(r.name) ? '▲' : '▼'} from ${prev.get(r.name)}%</span>` : ''} <b>${esc(r.name)}</b> <span class="muted mini">${esc(r.type)} · ${r.covered}/${r.total} lines covered${r.total - r.covered ? ` · ${r.total - r.covered} not covered` : ''}${r.inDeploy ? ' · in this deploy' : ''}</span>
+        <button class="btn sm ghost" data-open="${esc(r.name)}" title="Open in Code Editor">✏️</button></summary>
+        ${r.uncovered.length ? `<p class="mini">Not covered: <b>${esc(ranges(r.uncovered))}</b></p>${code}` : '<p class="ok-n mini">✅ Every line is covered.</p>'}</details>`;
+    };
+    return `<h4>🧪 Code coverage · ${rows.length} class(es) / trigger(s)${low ? ` · <span class="err-n">${low} under 75%</span>` : ''}</h4>
+      <div class="muted mini">From the tests this ${'validation'} ran. Classes in this deploy come first; open one to see its code with the uncovered lines in red.</div>
+      ${rows.map(one).join('')}`;
+  }
+  root.addEventListener('change', (e) => { const c = e.target.closest('[data-onlyunc]'); if (c) c.closest('.dep-cov').classList.toggle('only-unc', c.checked); });
 
   root.addEventListener('click', async (e) => {
     const op = e.target.closest('[data-open]');
@@ -263,6 +416,11 @@ export function mount(root, ctx) {
     const id = el('progress').dataset.id;
     switch (a.dataset.a) {
       case 'detect': detectTests(false); break;
+      case 'usetests': {
+        const have = el('tests').value.split(/[,\s]+/).filter(Boolean);
+        el('tests').value = [...new Set([...have, ...el('covcheck').dataset.tests.split(/,\s*/)])].join(', ');
+        levelSel.value = 'RunSpecifiedTests'; syncLevel(); drawRisk(); toast('Tests added to “Run specified tests”', 'ok'); break;
+      }
       case 'validate': start(true); break;
       case 'deploy': start(false); break;
       case 'open': ctx.go('deployments', { open: id }); break;
@@ -295,4 +453,19 @@ export function mount(root, ctx) {
     receive({ track: id, file } = {}) { if (file) pick(file); if (id) track(id); },
     destroy() { clearInterval(timer); },
   };
+}
+
+// Quick Deploy works for 10 days after a passing validation (with tests run).
+export function quickLeft(completedDate, now) {
+  const end = completedDate ? new Date(completedDate).getTime() + 10 * 864e5 : NaN;
+  if (!Number.isFinite(end)) return { expired: false, text: 'about 10 days' };
+  const ms = end - now;
+  if (ms <= 0) return { expired: true, ms, end, text: 'expired' };
+  const d = Math.floor(ms / 864e5); const h = Math.floor((ms % 864e5) / 36e5);
+  return { expired: false, ms, end, text: d ? `${d} day${d > 1 ? 's' : ''} ${h} h` : `${h} h ${Math.floor((ms % 36e5) / 6e4)} min` };
+}
+function quickBox(q) {
+  if (q.expired) return '<div class="warn-box">⌛ This validation is older than 10 days: Quick Deploy is no longer possible. Validate again.</div>';
+  const soon = q.ms && q.ms < 864e5;
+  return `<div class="${soon ? 'warn-box' : 'ok-box'}">✅ Validation passed. Click ⚡ Quick Deploy to deploy without running tests again. <b>⏳ ${q.text} left</b>${q.end ? ` <span class="muted">(until ${new Date(q.end).toLocaleString()})</span>` : ''}${soon ? ' · less than a day!' : ''}</div>`;
 }

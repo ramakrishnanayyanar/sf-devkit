@@ -7,8 +7,11 @@ import { confirmWrite } from '../guard.js';
 import { idsOf } from '../massdelete.js';
 import { deleteWithDialog } from '../massdelete-ui.js';
 import { progressCard, fmtSecs, saveBulkCsv } from '../progresscard.js';
+import { countQuery, isCountQuery } from '../bulkquery.js';
 import { askClaude } from '../ai.js';
-import { addRun, filterHistory, distinct, folders, filterSaved, upsertSaved, mergeSaved, withIds, objectOf } from '../qlib.js';
+import { diffRows, NOISY } from '../querydiff.js';
+import { findSessions, SFConnection } from '../sf.js';
+import { addRun, filterHistory, distinct, folders, filterSaved, upsertSaved, mergeSaved, withIds, objectOf, SLOW_MS, queryHint } from '../qlib.js';
 
 const TEMPLATES = [
   ['Recent Accounts', 'SELECT Id, Name, Owner.Name, CreatedDate FROM Account ORDER BY CreatedDate DESC LIMIT 20', false],
@@ -89,7 +92,9 @@ export function mount(root, ctx) {
       <span class="ql-editing" data-el="editing" hidden></span>
       <button class="btn sm ghost" data-a="lib" title="Search and filter history, organise saved queries in folders">📂 Query library</button>
       <button class="btn sm ghost" data-a="save">⭐ Save</button>
+      <button class="btn sm ghost" data-a="watch" title="Count this query's rows every few hours and light the toolbar icon when the number changes">👁 Watch</button>
     </div>
+    <div data-el="watches"></div>
     <div class="qtabs" data-el="qtabs"></div>
     <textarea class="code" rows="7" spellcheck="false" data-el="q">SELECT Id, Name, CreatedDate FROM Account ORDER BY CreatedDate DESC LIMIT 10</textarea>
     <div class="toolbar">
@@ -109,6 +114,7 @@ export function mount(root, ctx) {
       <input class="input" placeholder="Filter results…" data-el="filter">
       <span class="grow"></span>
       <button class="btn sm" data-a="stats" title="Counts, top values, sum / average / min / max for any column">📊 Analyze</button>
+      <button class="btn sm" data-a="orgdiff" title="Run this same query in another logged-in org and see which rows and values differ">⇄ Compare with org</button>
       <button class="btn sm" data-a="csv">⬇ CSV</button>
       <button class="btn sm" data-a="xlsx">⬇ Excel</button>
       <button class="btn sm" data-a="copyxl" title="Copy as cells: paste straight into Excel or Google Sheets">📋 Copy for Excel</button>
@@ -190,10 +196,11 @@ export function mount(root, ctx) {
         ${sel('object', [['', 'All objects'], ...distinct(hist, 'object').map((o) => [o, o])])}
         ${sel('rows', [['', 'Any rows'], ['zero', '0 rows'], ['small', '1–100'], ['mid', '101–2,000'], ['big', 'More than 2,000']])}
         ${sel('days', [[0, 'Any date'], [1, 'Last 24 hours'], [7, 'Last 7 days'], [30, 'Last 30 days']])}
+        <label class="chk mini"><input type="checkbox" data-qf="slow" ${f.slow ? 'checked' : ''}> 🐢 Slow only</label>
         ${sel('org', [[conn.host, 'This org'], ['', 'All orgs']])}
         <span class="grow"></span><span class="muted mini">${rows.length} of ${hist.length}</span><button class="btn sm ghost" data-ql="clearhist">Clear history</button></div>
         <div class="ql-list">${rows.map((h) => `<div class="ql-item" data-hq="${hist.indexOf(h)}"><div class="ql-main">${objChip(h.object || objectOf(h.q))}${h.tooling ? '<span class="srch-chip">Tooling</span>' : ''}${qline(h)}</div>
-          <div class="ql-meta muted mini">${typeof h.rows === 'number' ? `${h.rows.toLocaleString()} rows` : ''}${h.ms != null ? ` · ${h.ms} ms` : ''} · ${ago(h.at)}${h.runs > 1 ? ` · run ${h.runs}×` : ''}</div>
+          <div class="ql-meta muted mini">${typeof h.rows === 'number' ? `${h.rows.toLocaleString()} rows` : ''}${h.ms != null ? ` · ${h.ms >= SLOW_MS ? '🐢 ' : ''}${h.ms.toLocaleString()} ms` : ''} · ${ago(h.at)}${h.runs > 1 ? ` · run ${h.runs}×` : ''}</div>
           <div class="ql-acts"><button class="btn sm primary" data-ql="hrun">▶ Run</button><button class="btn sm" data-ql="hload">Load</button><button class="btn sm" data-ql="hsave">⭐ Save</button><button class="btn sm ghost" data-ql="hdel" title="Remove from history">🗑</button></div></div>`).join('') || empty('No queries match.')}</div>`;
     } else {
       const list = filterSaved(saved, f);
@@ -214,7 +221,7 @@ export function mount(root, ctx) {
     const again = (patch = {}) => openLibrary(tab, { ...f, ...patch });
     const ti = b.querySelector('[data-qf="text"]');
     if (ti) { ti.focus(); ti.setSelectionRange(ti.value.length, ti.value.length); ti.addEventListener('input', debounce(() => again({ text: ti.value }), 250)); }
-    b.addEventListener('change', (e) => { const k = e.target.dataset.qf; if (k && k !== 'text') again({ [k]: k === 'days' ? Number(e.target.value) : e.target.value }); });
+    b.addEventListener('change', (e) => { const k = e.target.dataset.qf; if (k && k !== 'text') again({ [k]: k === 'days' ? Number(e.target.value) : k === 'slow' ? e.target.checked : e.target.value }); });
     b.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-qtab],[data-qfold],[data-ql]');
       if (!t) return;
@@ -345,8 +352,10 @@ export function mount(root, ctx) {
       });
       if (res.records.length > 2000) { out.innerHTML = card({ stage: 'file', n: res.records.length }, t0); await new Promise((r) => setTimeout(r, 30)); }
       lastTotal = res.totalSize;
+      ctx.remember?.({ icon: '🔍', label: text.replace(/\s+/g, ' ').slice(0, 90), hint: 'SOQL', tab: 'soql', payload: { query: text, isTooling: tooling.checked } });
       const ms = Math.round(performance.now() - t0);
       addHistory(text, tooling.checked, res.totalSize, ms);
+      { const hint = queryHint(text, res.totalSize, ms); if (hint) toast(`💡 ${hint}`, 'info'); }
       lastQuery = text;
       if (!res.records.length) {
         lastRows = []; lastCols = [];
@@ -418,6 +427,120 @@ export function mount(root, ctx) {
     });
   }
 
+  // ---------- 👁 Watches: a COUNT() of a query every few hours (background); a change lights the toolbar icon ----------
+  const getWatches = () => load('watches', []).catch(() => []);
+  const setWatches = (w) => save('watches', w).catch(() => {});
+  // ⇄ Same query in another org: rows only on one side, and values that differ.
+  let otherConn = null;
+  async function compareOrgs() {
+    if (!lastRows.length || !lastQuery) { toast('Run a query first', 'info'); return; }
+    const ss = (await findSessions()).filter((x) => x.orgId !== conn.orgId);
+    const keyDef = lastCols.includes('Id') ? (lastCols.find((c) => /__c$/.test(c) && /ext|external/i.test(c)) || (lastCols.includes('Name') ? 'Name' : 'Id')) : lastCols[0];
+    const body = modal('⇄ Compare with another org', ss.length ? `
+      <p class="muted">Runs this query in the other org (up to ${lastRows.length.toLocaleString()} rows, read only) and matches rows by the key column. Record Ids are different in each org unless it is a full copy, so Name or an External Id is usually the better key.</p>
+      <div class="row"><label>Other org <select class="input" data-o>${ss.map((x) => `<option value="${esc(x.orgId)}">${esc(x.host.replace(/\.my\.salesforce\.com$/, ''))}</option>`).join('')}</select></label>
+      <label>Match rows by <select class="input" data-k>${lastCols.map((c) => `<option ${c === keyDef ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" data-noisy checked> Skip Ids, owners and audit dates</label>
+      <button class="btn primary" data-go>▶ Compare</button></div><div data-res></div>`
+      : '<p>Log in to a second org in this browser first (another tab), then try again.</p>');
+    body.querySelector('[data-go]')?.addEventListener('click', async () => {
+      const res = body.querySelector('[data-res]');
+      const s = ss.find((x) => x.orgId === body.querySelector('[data-o]').value);
+      const key = body.querySelector('[data-k]').value;
+      res.innerHTML = spinner('Running the query in the other org…');
+      try {
+        if (!otherConn || otherConn.orgId !== s.orgId) { otherConn = new SFConnection(s); await otherConn.init(); }
+        const r = await otherConn.query(lastQuery, { tooling: tooling.checked, max: lastRows.length });
+        const B = r.records.map((x) => flattenRecord(x));
+        const cols = lastCols.filter((c) => !(body.querySelector('[data-noisy]').checked && NOISY.test(c) && c !== key));
+        const d = diffRows(lastRows, B, key, cols);
+        const name = esc(s.host.replace(/\.my\.salesforce\.com$/, ''));
+        const list = (rows) => table(cols.map((c) => ({ key: c, label: c })), rows, { maxRows: 200 });
+        res.innerHTML = `
+          <div class="cards">
+            <div class="card ok"><div class="v">${d.same.toLocaleString()}</div><div class="l">same</div></div>
+            <div class="card warn"><div class="v">${new Set(d.changed.map((x) => x.key)).size.toLocaleString()}</div><div class="l">rows with different values</div></div>
+            <div class="card"><div class="v">${d.onlyA.length.toLocaleString()}</div><div class="l">only in this org</div></div>
+            <div class="card"><div class="v">${d.onlyB.length.toLocaleString()}</div><div class="l">only in ${name}</div></div></div>
+          ${d.dupes ? `<p class="warn-box">${d.dupes} row(s) share a key value with another row and were skipped: pick a key that is unique.</p>` : ''}
+          ${r.done === false || r.totalSize > B.length ? `<p class="mini muted">The other org has more rows (${Number(r.totalSize).toLocaleString()}) than were fetched; rows past the limit show as “only in this org”.</p>` : ''}
+          ${d.changed.length ? `<h4>Different values</h4>${table([{ key: 'key', label: key }, { key: 'field', label: 'Field' }, { key: 'a', label: 'This org' }, { key: 'b', label: name }], d.changed, { maxRows: 500 })}` : ''}
+          ${d.onlyA.length ? `<h4>Only in this org</h4>${list(d.onlyA)}` : ''}
+          ${d.onlyB.length ? `<h4>Only in ${name}</h4>${list(d.onlyB)}` : ''}
+          <div class="row"><button class="btn sm" data-dl>⬇ CSV of the differences</button></div>`;
+        res.querySelector('[data-dl]').onclick = () => download(`query-compare_${stamp()}.csv`, toCSV(['Status', 'Key', 'Field', 'ThisOrg', 'OtherOrg'], [
+          ...d.changed.map((x) => ({ Status: 'Different', Key: x.key, Field: x.field, ThisOrg: x.a, OtherOrg: x.b })),
+          ...d.onlyA.map((x) => ({ Status: 'Only in this org', Key: x[key] })), ...d.onlyB.map((x) => ({ Status: 'Only in other org', Key: x[key] }))]), 'text/csv');
+      } catch (e) { res.innerHTML = errorBox(e); }
+    });
+  }
+
+  async function drawWatches() {
+    const box = $('[data-el="watches"]', root);
+    const all = (await getWatches()).filter((w) => w.host === conn.host);
+    if (!all.length) { box.innerHTML = ''; return; }
+    const n = all.filter((w) => w.changed).length;
+    box.innerHTML = `<details class="soql-watch"${n ? ' open' : ''}><summary>👁 ${all.length} watch(es)${n ? ` · <b class="err-n">${n} changed</b>` : ''}</summary>
+      ${all.map((w) => `<div class="toolbar"><b>${esc(w.name)}</b><span class="mini">${w.count == null ? 'not run yet' : `${w.count.toLocaleString()} rows`}${w.changed ? ` <b class="${w.count > w.prev ? 'ok-n' : 'err-n'}">(${w.count > w.prev ? '+' : ''}${(w.count - w.prev).toLocaleString()} since ${w.prev.toLocaleString()})</b>` : ''}${w.error ? ` <span class="err-n">${esc(w.error)}</span>` : ''} · every ${w.hours} h${w.ranAt ? ` · checked ${new Date(w.ranAt).toLocaleString()}` : ''}</span><span class="grow"></span>
+        <button class="btn sm ghost" data-w="load" data-wid="${w.id}">Open query</button><button class="btn sm ghost" data-w="now" data-wid="${w.id}">⟳ Check now</button><button class="btn sm ghost" data-w="del" data-wid="${w.id}" aria-label="Remove watch">✕</button></div>`).join('')}</details>`;
+    if (n) chrome.action?.setBadgeText?.({ text: '' });
+  }
+  async function addWatch() {
+    const text = q.value.trim();
+    const c = isCountQuery(text) ? { soql: text } : countQuery(text);
+    if (!c || tooling.checked) { toast('Watch needs a plain SELECT … FROM … WHERE … query (no subqueries, GROUP BY or Tooling).', 'info'); return; }
+    const body = modal('👁 Watch this query', `<p class="mini">Every few hours SF DevKit counts the rows of <code>${esc(c.soql)}</code> (read only) while the browser is open, and lights the toolbar icon when the number changes.</p>
+      <div class="form-grid"><label>Name <input class="input" data-w="name" value="${esc((c.soql.match(/FROM\s+(\w+)/i) || [])[1] || 'Query')} watch"></label>
+      <label>Every <select class="input" data-w="hours"><option value="1">1 hour</option><option value="4">4 hours</option><option value="24" selected>day</option><option value="168">week</option></select></label></div>
+      <div class="toolbar"><span class="grow"></span><button class="btn primary" data-w="ok">Watch</button></div>`, { wide: false });
+    body.querySelector('[data-w="ok"]').addEventListener('click', async () => {
+      let count = null;
+      try { count = (await conn.query(c.soql)).totalSize; } catch (e) { toast(e.message, 'bad'); return; }
+      const all = await getWatches();
+      all.push({ id: Date.now().toString(36), host: conn.host, name: body.querySelector('[data-w="name"]').value.trim().slice(0, 80) || 'Watch', soql: c.soql, query: text, hours: Number(body.querySelector('[data-w="hours"]').value), count, ranAt: Date.now() });
+      await setWatches(all); body.closest('.modal').remove(); drawWatches();
+      toast(`Watching: ${count.toLocaleString()} rows now`, 'ok');
+    });
+  }
+  $('[data-el="watches"]', root).addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    const all = await getWatches(); const w = all.find((x) => x.id === b.dataset.wid); if (!w) return;
+    if (b.dataset.w === 'del') { await setWatches(all.filter((x) => x !== w)); drawWatches(); return; }
+    if (b.dataset.w === 'load') { q.value = w.query || w.soql; w.changed = false; await setWatches(all); drawWatches(); return; }
+    try { const n = (await conn.query(w.soql)).totalSize; if (n !== w.count) { w.prev = w.count; w.changed = true; } else w.changed = false; w.count = n; w.error = ''; } catch (er) { w.error = er.message; }
+    w.ranAt = Date.now(); await setWatches(all); drawWatches();
+  });
+  drawWatches();
+
+  // ---------- 🔗 Related: child records of one record, with counts ----------
+  async function showRelated(id) {
+    const obj = (lastQuery.match(/\bFROM\s+(\w+)/i) || [])[1];
+    const body = modal(`🔗 Records related to ${esc(id)}`, spinner('Counting related records…'));
+    try {
+      const d = await conn.describe(obj);
+      const rels = (d.childRelationships || []).filter((r) => r.relationshipName && r.field && !r.deprecatedAndHidden).slice(0, 120);
+      const out = [];
+      let k = 0;
+      const next = async () => {
+        while (k < rels.length) {
+          const r = rels[k++];
+          try { const n = (await conn.query(`SELECT COUNT() FROM ${r.childSObject} WHERE ${r.field} = '${id}'`)).totalSize; if (n) out.push({ ...r, n }); } catch { /* not queryable */ }
+        }
+      };
+      await Promise.all([next(), next(), next(), next(), next()]);
+      out.sort((a, b) => b.n - a.n);
+      body.innerHTML = out.length ? `<p class="muted mini">${out.length} related list(s) with records · click one to query it.</p>${table([{ key: 'childSObject', label: 'Object' }, { key: 'field', label: 'Field' }, { key: 'relationshipName', label: 'Relationship' }, { key: 'n', label: 'Records', render: (r) => r.n.toLocaleString() },
+        { key: 'go', label: '', render: (r) => `<button class="btn sm" data-rel="${esc(r.childSObject)}|${esc(r.field)}">Query</button>` }], out)}` : empty('No related records.');
+      body.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-rel]'); if (!b) return;
+        const [o, f] = b.dataset.rel.split('|');
+        body.closest('.modal').remove();
+        q.value = `SELECT Id, Name FROM ${o} WHERE ${f} = '${id}' LIMIT 200`.replace('SELECT Id, Name', /^(Task|Event|CaseComment|FeedItem|ContentDocumentLink)$/.test(o) || /__(History|Share|Feed)$/.test(o) ? 'SELECT Id' : 'SELECT Id, Name');
+        run();
+      });
+    } catch (e) { body.innerHTML = errorBox(e); }
+  }
+
   // ---------- selection: checkbox column, Shift+click ranges, actions on the ticked rows ----------
   const selRows = () => lastRows.filter((r) => selected.has(r));
   function drawSelBar() {
@@ -433,7 +556,7 @@ export function mount(root, ctx) {
       ${hasId && !tooling.checked ? `<button class="btn sm" data-sa="setfield" title="Give one field the same value on every selected record (you review before saving)">✏️ Set a field…</button>` : ''}
       ${delCount ? `<button class="btn sm" data-sa="undelete" title="Restore the selected deleted records from the Recycle Bin">♻ Undelete ${delCount.toLocaleString()}</button>` : ''}
       ${hasId && !tooling.checked && delCount < n ? `<button class="btn sm danger" data-sa="delete">🗑 Delete ${(n - delCount).toLocaleString()}</button>` : ''}
-      <button class="btn sm" data-sa="csv">⬇ CSV</button><button class="btn sm" data-sa="xlsx">⬇ Excel</button>${hasId ? '<button class="btn sm" data-sa="ids" title="Copy the Ids, one per line">📋 Copy Ids</button>' : ''}${hasId && n <= 10 ? '<button class="btn sm" data-sa="open" title="Open each selected record in Salesforce">↗ Open</button>' : ''}`;
+      <button class="btn sm" data-sa="csv">⬇ CSV</button><button class="btn sm" data-sa="xlsx">⬇ Excel</button>${hasId ? '<button class="btn sm" data-sa="ids" title="Copy the Ids, one per line">📋 Copy Ids</button>' : ''}${hasId && n <= 10 ? '<button class="btn sm" data-sa="open" title="Open each selected record in Salesforce">↗ Open</button>' : ''}${hasId && n === 1 && !tooling.checked ? '<button class="btn sm" data-sa="related" title="Child records of this record, with counts">🔗 Related</button>' : ''}`;
   }
   function tick(r, on) { if (on) selected.add(r); else selected.delete(r); }
 
@@ -508,6 +631,7 @@ export function mount(root, ctx) {
     if (a === 'csv') return download(`selected_${stamp()}.csv`, toCSV(lastCols, selRows()));
     if (a === 'xlsx') return downloadXlsx(`selected_${stamp()}.xlsx`, lastCols, selRows(), 'Selected');
     if (a === 'ids') return copyText(idsOf(selRows()).join('\n')).then(() => toast('Ids copied', 'ok'));
+    if (a === 'related') return showRelated(idsOf(selRows())[0]);
     if (a === 'open') { idsOf(selRows()).forEach((id) => window.open(`${conn.baseUrl}/${id}`, '_blank', 'noopener')); return; }
     drawPage();
   });
@@ -602,7 +726,8 @@ export function mount(root, ctx) {
     const m = modal(`📊 Analyze: ${rows.length.toLocaleString()} rows`, `
       <div class="toolbar"><label>Column <select class="input sm" data-st="col">${lastCols.map((c) => `<option${c === col ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
         <span class="muted mini">${rows.length < lastRows.length ? 'Uses only the rows that pass your filters.' : 'Uses every fetched row.'}</span></div>
-      <div class="cards">${card('Filled', st.filled)}${card('Blank', st.blank)}${card('Distinct', st.distinct)}${'sum' in st ? card('Sum', st.sum) + card('Average', st.avg) : ''}${'min' in st ? card('Min', st.min) + card('Max', st.max) : ''}</div>
+      <div class="cards">${card('Filled', st.filled)}${card('Blank', st.blank)}${card('Distinct', st.distinct)}${'sum' in st ? card('Sum', st.sum) + card('Average', st.avg) : ''}${'sum' in st ? card('Min', st.min) + card('Max', st.max) : ''}${st.kind === 'text' ? card('Shortest', `${st.minLen} chars`) + card('Longest', `${st.maxLen} chars`) : ''}</div>
+      ${st.kind ? `<div class="st-ends"><div><span class="muted mini">${st.kind === 'date' ? 'Earliest' : 'First (A–Z)'}</span><b title="${esc(st.min)}">${esc(st.min)}</b></div><div><span class="muted mini">${st.kind === 'date' ? 'Latest' : 'Last (A–Z)'}</span><b title="${esc(st.max)}">${esc(st.max)}</b></div></div>` : ''}
       <h4>Top values</h4>
       <div class="st-top">${st.top.map((t) => `<div class="st-row"><span class="st-v" title="${esc(t.value)}">${t.value ? esc(t.value) : '<i class="muted">(blank)</i>'}</span><span class="st-bar"><i style="width:${Math.round((t.count / max) * 100)}%"></i></span><span class="st-n">${t.count.toLocaleString()} · ${Math.round((t.count / (rows.length || 1)) * 100)}%</span><button class="btn sm ghost" data-st-f="${esc(t.value)}" title="Show only these rows">Filter</button></div>`).join('')}</div>
       ${st.distinct > st.top.length ? `<p class="muted mini">Showing the 15 most common of ${st.distinct.toLocaleString()} values.</p>` : ''}`);
@@ -890,6 +1015,8 @@ export function mount(root, ctx) {
     const a = ev.target.closest('[data-a]');
     if (!a) return;
     const act = a.dataset.a;
+    if (act === 'watch') { addWatch(); return; }
+    if (act === 'orgdiff') { compareOrgs(); return; }
     if (act === 'run') { if (changes.size && !confirm('You have unsaved changes. Run the query anyway and lose them?')) return; run(); }
     if (act === 'esave') reviewAndSave();
     if (act === 'discard' && confirm('Discard all unsaved changes?')) { discard(); renderRows(); drawEditBar(); }

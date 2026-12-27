@@ -118,7 +118,10 @@ export function columnStats(rows, col) {
     Object.assign(st, { sum, avg: sum / nums.length, min: nums.reduce((a, b) => (b < a ? b : a)), max: nums.reduce((a, b) => (b > a ? b : a)) });
   } else if (vals.length) {
     const sorted = vals.map(String).sort(COLL.compare);
-    Object.assign(st, { min: sorted[0], max: sorted[sorted.length - 1] });
+    // Dates and date-times sort as text; other text gets its A–Z ends plus shortest / longest length.
+    const kind = sorted.every((v) => /^\d{4}-\d{2}-\d{2}/.test(v)) ? 'date' : 'text';
+    const lens = sorted.map((v) => v.length);
+    Object.assign(st, { kind, min: sorted[0], max: sorted[sorted.length - 1] }, kind === 'text' ? { minLen: Math.min(...lens), maxLen: Math.max(...lens) } : {});
   }
   return st;
 }

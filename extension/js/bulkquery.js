@@ -77,3 +77,6 @@ export function selectFieldCount(soql) {
   }
   return 0;
 }
+
+/** A COUNT() query with nothing else (what SOQL watches may run in the background). Pure. */
+export const isCountQuery = (q) => /^\s*SELECT\s+COUNT\(\)\s+FROM\s+\w+\b[^;]*$/i.test(String(q || ''));

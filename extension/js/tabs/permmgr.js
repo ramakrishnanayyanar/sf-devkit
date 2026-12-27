@@ -1,6 +1,7 @@
 // Access Studio → Permission Manager: view, edit, assign and create Profiles, Permission Sets, Permission Set Groups and Custom Permissions.
 // Every change waits as "pending" until Save, and Save asks for the org name (in every org).
-import { $, esc, spinner, errorBox, empty, table, toast, debounce } from '../util.js';
+import { $, esc, spinner, errorBox, empty, table, toast, debounce, modal } from '../util.js';
+import { clonePermissionSet } from '../psclone.js';
 import { confirmWrite } from '../guard.js';
 import { OBJ_PERMS, loadSets, loadSnapshots, applyObjDeps, applyFieldDeps, cloneSnaps, diffChanges, changeCount, saveChanges, insertCollection, apiName, setName, chunk, idList } from '../access-core.js';
 import { setKind, editBlock, listItems, parseAccessMeta, accessMetaXml, setRecordType, isIp, ipNum } from '../permmgr-core.js';
@@ -23,7 +24,7 @@ export function mountManager(pane, ctx) {
   let scope = 'all'; let sel = null; let tab = 'allows'; let section = 'objects';
   let snap = null; let editing = false; let setupRows = []; let setupPend = { add: new Map(), del: new Set() };
   let meta = null; let metaOrig = null; let profileNames = null; let layoutNames = null;
-  let fieldObj = ''; let fieldDesc = null; let showAllSys = false; let objNames = null;
+  let fieldObj = ''; let fieldDesc = null; const rtCache = {}; let showAllSys = false; let objNames = null;
 
   pane.innerHTML = `
     <div class="pm">
@@ -124,7 +125,7 @@ export function mountManager(pane, ctx) {
     el('detail').innerHTML = `
       <div class="toolbar" style="align-items:center"><h3 style="margin:0">${esc(sel.label)}</h3><span class="badge muted">${KIND_LABEL[sel.kind]}${sel.kind === 'profile' ? (sel.ps.IsCustom ? ' · custom' : ' · standard') : ''}</span>
         <a class="mini" href="${esc(setupLink)}" target="_blank" rel="noopener">Open in Setup ↗</a><span class="grow"></span>
-        ${tab === 'allows' && sel.kind !== 'psg' ? (editing ? `<button class="btn primary" data-a="save" ${n ? '' : 'disabled'}>💾 Save ${n || ''} change${n === 1 ? '' : 's'}</button><button class="btn" data-a="discard">✕ Stop editing</button>` : `<button class="btn" data-a="edit" ${block ? `disabled title="${esc(block)}"` : ''}>✏️ Edit…</button>`) : ''}</div>
+        ${tab === 'allows' && sel.kind !== 'psg' ? (editing ? `<button class="btn primary" data-a="save" ${n ? '' : 'disabled'}>💾 Save ${n || ''} change${n === 1 ? '' : 's'}</button><button class="btn" data-a="discard">✕ Stop editing</button>` : `<button class="btn" data-a="edit" ${block ? `disabled title="${esc(block)}"` : ''}>✏️ Edit…</button>${sel.kind === 'ps' ? '<button class="btn" data-a="clone" title="A new permission set with all of this one\'s permissions and access">⧉ Clone</button>' : ''}`) : ''}</div>
       ${tab === 'allows' && block && sel.kind !== 'psg' ? `<div class="muted mini">🔒 ${esc(block)}</div>` : ''}
       ${editing ? '<div class="note mini">Editing: changes stay pending (outlined) until you click Save. Salesforce rules are applied for you: Edit needs Read, Modify All needs View All + Edit + Delete.</div>' : ''}
       <div class="subtabs pm-tabs">${tabsFor().map(([k, l]) => `<button class="pm-tab${k === tab ? ' sel' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
@@ -160,21 +161,31 @@ export function mountManager(pane, ctx) {
     el('sec').innerHTML = `${editing ? `<div class="toolbar"><input class="input sm" list="pm-objs" data-el="addobj" placeholder="Add object (API name)"><datalist id="pm-objs"></datalist><button class="btn sm" data-a="addobj">＋ Add object</button></div>` : ''}
       <input class="input sm" data-el="objq" placeholder="Filter objects…" style="margin-bottom:6px">
       ${objs.length ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Object</th>${OBJ_PERMS.map(([, l]) => `<th class="ctr">${l}</th>`).join('')}</tr></thead><tbody>
-      ${objs.map((o) => `<tr data-row="${esc(o.toLowerCase())}"><td><code>${esc(o)}</code></td>${OBJ_PERMS.map(([k]) => { const now = !!S().objects[o][k]; const was = !!(O().objects[o] || {})[k]; return `<td class="ctr">${box(now, now !== was, !editing, `data-op="${esc(o)}|${k}"`)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>` : empty('No object access.')}`;
+      ${objs.map((o) => `<tr data-row="${esc(o.toLowerCase())}"><td><code>${esc(o)}</code></td>${OBJ_PERMS.map(([k]) => { const now = !!S().objects[o][k]; const was = !!(O().objects[o] || {})[k]; return `<td class="ctr">${box(now, now !== was, !editing, `data-op="${esc(o)}|${k}"`)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div><p class="muted mini" data-el="objnone" hidden>No object matches the filter.</p>` : empty(editing ? 'No object access yet. Add an object above.' : 'This one gives no object access (no Read, Create, Edit or Delete on any object). Permission sets like this usually switch on only user and system permissions: see "User & system permissions".')}`;
     if (editing) objList().then((l) => { const d = $('#pm-objs', pane); if (d) d.innerHTML = l.map((n) => `<option value="${esc(n)}">`).join(''); });
-    el('objq').addEventListener('input', () => { const q = el('objq').value.toLowerCase(); el('sec').querySelectorAll('tr[data-row]').forEach((tr) => { tr.hidden = q && !tr.dataset.row.includes(q); }); });
+    el('objq').addEventListener('input', () => { const q = el('objq').value.toLowerCase(); el('sec').querySelectorAll('tr[data-row]').forEach((tr) => { tr.hidden = q && !tr.dataset.row.includes(q); }); const none = $('[data-el="objnone"]', pane); if (none) none.hidden = !!el('sec').querySelector('tr[data-row]:not([hidden])'); });
   }
   async function objList() { if (!objNames) objNames = (await conn.describeGlobal()).sobjects.filter((s) => s.queryable && !s.customSetting && !/(__History|__Share|__Feed|__ChangeEvent|__mdt|History|Share|Feed|ChangeEvent)$/.test(s.name)).map((s) => s.name).sort(); return objNames; }
 
   async function drawFields() {
     const withPerms = [...new Set(Object.values(S().fields).map((f) => f.sobject))].sort();
-    el('sec').innerHTML = `<div class="toolbar"><input class="input sm" list="pm-fobjs" data-el="fobj" placeholder="Object, e.g. Account" value="${esc(fieldObj)}"><datalist id="pm-fobjs">${withPerms.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn sm" data-a="fobj">Show fields</button>
-      ${editing && fieldObj ? '<button class="btn sm" data-a="allread">All Read</button><button class="btn sm" data-a="alledit">All Edit</button><button class="btn sm" data-a="nonef">None</button>' : ''}</div><div data-el="flist">${fieldObj ? spinner() : empty(`Pick an object. ${withPerms.length} object(s) have field permissions here.`)}</div>`;
+    // Objects this one gives access to, and those with field permissions: shown as chips, first one opened.
+    const mine = [...new Set([...Object.keys(S().objects).filter((o) => OBJ_PERMS.some(([k]) => S().objects[o][k])), ...withPerms])].sort();
+    if (!fieldObj && mine.length) fieldObj = mine[0];
+    const chips = mine.length ? `<div class="seg" style="flex-wrap:wrap;margin:0 0 8px">${mine.slice(0, 40).map((o) => `<button class="btn sm${o === fieldObj ? ' primary' : ''}" data-fo="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : '';
+    el('sec').innerHTML = chips + `<div class="toolbar"><input class="input sm" list="pm-fobjs" data-el="fobj" placeholder="Object, e.g. Account" value="${esc(fieldObj)}"><datalist id="pm-fobjs">${withPerms.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn sm" data-a="fobj">Show fields</button>
+      ${editing && fieldObj ? '<button class="btn sm" data-a="allread">All Read</button><button class="btn sm" data-a="alledit">All Edit</button><button class="btn sm" data-a="nonef">None</button>' : ''}</div><div data-el="flist">${fieldObj ? spinner() : empty('This one gives no object access yet. Type an object to see its fields.')}</div>`;
     objList().then((l) => { const d = $('#pm-fobjs', pane); if (d) d.innerHTML = [...new Set([...withPerms, ...l])].map((n) => `<option value="${esc(n)}">`).join(''); }).catch(() => {});
     if (!fieldObj) return;
     try {
       if (!fieldDesc || fieldDesc.name !== fieldObj) fieldDesc = await conn.describe(fieldObj);
-    } catch (e) { el('flist').innerHTML = errorBox(e); return; }
+    } catch (e) {
+      // Some setup objects (UserExternalCredential and the like) can't be described: they have no field permissions.
+      el('flist').innerHTML = /NOT_FOUND|INVALID_TYPE|does not exist/i.test(e.message)
+        ? empty(`${fieldObj} has no fields that take field permissions (Salesforce doesn't list its fields). Its access is only the object access.`)
+        : errorBox(e);
+      return;
+    }
     const fs = fieldDesc.fields.filter((f) => f.permissionable).sort((a, b) => a.label.localeCompare(b.label));
     el('flist').innerHTML = fs.length ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Field</th><th>API name</th><th class="ctr">Read</th><th class="ctr">Edit</th></tr></thead><tbody>
       ${fs.map((f) => { const k = `${fieldObj}.${f.name}`; const now = S().fields[k] || {}; const was = O().fields[k] || {}; const noEdit = f.calculated || (!f.updateable && !f.createable);
@@ -227,11 +238,23 @@ export function mountManager(pane, ctx) {
   async function drawRt() {
     await loadMeta();
     const prof = sel.kind === 'profile';
-    const byObj = new Map(); for (const r of meta.recordTypes) (byObj.get(r.recordType.split('.')[0]) || byObj.set(r.recordType.split('.')[0], []).get(r.recordType.split('.')[0])).push(r);
+    // Also every active record type of the objects this one gives access to, so you can switch them on here.
+    const objs = Object.keys(S().objects).filter((x) => OBJ_PERMS.some(([k]) => S().objects[x][k]));
+    const need = objs.filter((x) => !(x in rtCache));
+    if (need.length) {
+      try {
+        const r = await conn.query(`SELECT SobjectType, DeveloperName, NamespacePrefix FROM RecordType WHERE IsActive = true AND SobjectType IN ('${need.map((x) => x.replace(/\W/g, '')).join("','")}') ORDER BY DeveloperName`);
+        need.forEach((x) => { rtCache[x] = []; });
+        r.records.forEach((x) => (rtCache[x.SobjectType] ||= []).push(`${x.SobjectType}.${x.NamespacePrefix ? `${x.NamespacePrefix}__` : ''}${x.DeveloperName}`));
+      } catch { need.forEach((x) => { rtCache[x] = []; }); }
+    }
+    const have = new Set(meta.recordTypes.map((r) => r.recordType));
+    const rows = [...meta.recordTypes, ...objs.flatMap((x) => rtCache[x] || []).filter((n) => !have.has(n)).map((n) => ({ recordType: n, visible: false, default: false }))];
+    const byObj = new Map(); for (const r of rows) (byObj.get(r.recordType.split('.')[0]) || byObj.set(r.recordType.split('.')[0], []).get(r.recordType.split('.')[0])).push(r);
     const o = new Map(metaOrig.recordTypes.map((r) => [r.recordType, r]));
     el('sec').innerHTML = byObj.size ? `<div class="table-wrap"><table class="grid"><thead><tr><th>Object</th><th>Record type</th><th class="ctr">Can use</th>${prof ? '<th class="ctr">Default</th>' : ''}</tr></thead><tbody>
       ${[...byObj].sort().map(([obj, list]) => list.map((r, i) => { const b = o.get(r.recordType) || {}; return `<tr><td>${i ? '' : `<b>${esc(obj)}</b>`}</td><td>${esc(r.recordType.split('.').slice(1).join('.'))}</td><td class="ctr">${box(r.visible, r.visible !== b.visible, !editing, `data-rt="${esc(r.recordType)}|visible"`)}</td>${prof ? `<td class="ctr"><input type="radio" name="rtd-${esc(obj)}" data-rt="${esc(r.recordType)}|default" ${r.default ? 'checked' : ''} ${editing ? '' : 'disabled'} class="${r.default !== b.default ? 'pm-chg' : ''}"></td>` : ''}</tr>`; }).join('')).join('')}</tbody></table></div>`
-      : empty('No record types are set here.');
+      : empty(objs.length ? `No record types are set here, and none of the ${objs.length} object(s) it gives access to has an active record type (checked: ${objs.slice(0, 12).join(', ')}${objs.length > 12 ? '…' : ''}).` : 'No record types are set here. Give access to an object first (Object access); its record types then show here.');
   }
   async function drawLayouts() {
     await loadMeta();
@@ -245,6 +268,29 @@ export function mountManager(pane, ctx) {
     await loadMeta();
     el('sec').innerHTML = `${meta.ipRanges.length ? table([{ key: 'startAddress', label: 'Start' }, { key: 'endAddress', label: 'End' }, { key: 'description', label: 'Description' }, ...(editing ? [{ key: 'x', label: '', render: (r) => `<button class="btn sm danger" data-iprm="${meta.ipRanges.indexOf(r)}">Remove</button>` }] : [])], meta.ipRanges) : empty('No login IP ranges: users of this profile can log in from any IP (subject to org settings).')}
       ${editing ? `<div class="toolbar"><input class="input sm" data-el="ips" placeholder="Start IP"><input class="input sm" data-el="ipe" placeholder="End IP"><input class="input sm" data-el="ipd" placeholder="Description"><button class="btn sm" data-a="ipadd">＋ Add range</button></div>${metaChanges().ip ? '<div class="mini" style="color:var(--warn)">IP ranges changed (pending).</div>' : ''}` : ''}`;
+  }
+
+  // ⧉ Clone: a new permission set with everything this one gives.
+  function cloneSel() {
+    const body = modal(`⧉ Clone ${sel.label}`, `<div class="form-grid"><label>Label <input class="input" data-n="l" value="${esc(sel.label)} (copy)"></label><label>API name <input class="input" data-n="n" value="${esc(apiName(`${sel.label} copy`))}"></label></div>
+      <label>Description <input class="input" data-n="d" value="Copy of ${esc(sel.label)}"></label>
+      <p class="muted mini">Copies user and system permissions, object and field access, Apex classes, Visualforce pages, apps, custom permissions and the rest. Users are not assigned.</p>
+      <div class="toolbar"><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-n="go">⧉ Clone</button></div><div data-n="res"></div>`, { wide: false });
+    const g = (n) => body.querySelector(`[data-n="${n}"]`);
+    g('l').addEventListener('input', () => { if (!g('n').dataset.typed) g('n').value = apiName(g('l').value); });
+    g('n').addEventListener('input', () => { g('n').dataset.typed = '1'; });
+    g('go').onclick = async () => {
+      const label = g('l').value.trim(); const name = g('n').value.trim();
+      if (!label || !/^[A-Za-z]\w*$/.test(name) || /__/.test(name) || /_$/.test(name)) { toast('Label is required; API name: letters, numbers and single underscores', 'bad'); return; }
+      if (conn.isProduction && !(await confirmWrite(conn, `Create permission set ${label} in PRODUCTION?`))) return;
+      g('go').disabled = true;
+      try {
+        const r = await clonePermissionSet(conn, sel.psId, { label, name, description: g('d').value }, (st) => { g('res').innerHTML = spinner(esc(st)); });
+        g('res').innerHTML = `<div class="${r.failed.length ? 'warn-box' : 'ok-box'}">✅ Created <b>${esc(label)}</b>, ${r.copied} of ${r.total} access records copied.${r.failed.length ? `<details><summary>${r.failed.length} not copied</summary><ul class="mini">${r.failed.slice(0, 50).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}</div>`;
+        toast('Permission set cloned', 'ok');
+        try { await init(); } catch { /* the list refreshes next time */ }
+      } catch (e) { g('res').innerHTML = errorBox(e); g('go').disabled = false; }
+    };
   }
 
   // ---------- Save ----------
@@ -479,12 +525,15 @@ export function mountManager(pane, ctx) {
     if (psrm) { if (await confirm2(`Remove this permission set from ${sel.label}?`)) { const r = await conn.deleteRecords([psrm.dataset.psrm]); toast(r[0].success ? 'Removed. Salesforce is recalculating the group.' : r[0].errors.map((x) => x.message).join('; '), r[0].success ? 'ok' : 'bad'); drawMembers(); } return; }
     const cprm = t.closest('[data-cprm]');
     if (cprm) { if (await confirm2(`Revoke ${sel.label} from this permission set / profile?`)) { const r = await conn.deleteRecords([cprm.dataset.cprm]); toast(r[0].success ? 'Revoked' : r[0].errors.map((x) => x.message).join('; '), r[0].success ? 'ok' : 'bad'); drawGiven(); } return; }
+    const fo = t.closest('[data-fo]');
+    if (fo) { fieldObj = fo.dataset.fo; fieldDesc = null; drawFields(); return; }
     const a = t.closest('[data-a]')?.dataset.a;
     if (!a) return;
     try {
       if (a === 'new') openNew();
       if (a === 'create') await create();
       if (a === 'edit') { editing = true; drawDetail(); }
+      if (a === 'clone') cloneSel();
       if (a === 'discard') { if (pendingCount() && !confirm('Discard your unsaved changes?')) return; editing = false; snap = null; meta = null; metaOrig = null; setupPend = { add: new Map(), del: new Set() }; drawDetail(); }
       if (a === 'save') await save();
       if (a === 'addobj') { const o = el('addobj').value.trim(); if (!(await objList()).includes(o)) { toast('Pick an object from the list', 'info'); return; } if (!S().objects[o]) S().objects[o] = Object.fromEntries(OBJ_PERMS.map(([k]) => [k, false])); S().objects[o] = applyObjDeps(S().objects[o], 'PermissionsRead', true); drawDetail(); }

@@ -362,3 +362,20 @@ export function buildFlowGraph(md) {
   g.unreachableIds = size.unreachable;
   return g;
 }
+
+// Plain words for what changed inside an element.
+const KEY_WORDS = { rules: 'conditions', filters: 'filters', filterLogic: 'filter logic', connector: 'next step', faultConnector: 'fault path', defaultConnector: 'default path',
+  inputAssignments: 'inputs', outputAssignments: 'outputs', assignmentItems: 'values set', label: 'label', object: 'object', queriedFields: 'fields read',
+  actionName: 'action', formula: 'formula', expression: 'formula', fields: 'screen fields', conditions: 'conditions', description: 'description', sortField: 'sort', limit: 'record limit' };
+/** "What changed" in a few sentences, for the version compare. Pure. */
+export function changeSummary(d, de, dm) {
+  const names = (list) => list.slice(0, 6).map((x) => `"${x.label || x.id}"`).join(', ') + (list.length > 6 ? ` and ${list.length - 6} more` : '');
+  const out = [];
+  const add = d.filter((x) => x.change === 'added'); const rem = d.filter((x) => x.change === 'removed'); const chg = d.filter((x) => x.change === 'changed');
+  if (add.length) out.push(`Added ${names(add)}.`);
+  if (rem.length) out.push(`Removed ${names(rem)}.`);
+  if (chg.length) out.push(`Edited ${chg.slice(0, 6).map((x) => `"${x.label || x.id}" (${[...new Set((x.changes || []).map((c) => KEY_WORDS[c.key] || c.key))].slice(0, 3).join(', ')})`).join(', ')}${chg.length > 6 ? ` and ${chg.length - 6} more` : ''}.`);
+  if (de.added.length || de.removed.length) out.push(`Rewired ${de.added.length + de.removed.length} connector(s).`);
+  if (dm.length) out.push(`Flow settings changed: ${dm.map((m) => m.key).slice(0, 5).join(', ')}.`);
+  return out.join(' ') || 'No changes (only element positions).';
+}

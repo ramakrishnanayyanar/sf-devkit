@@ -11,9 +11,9 @@ export function parseApexUsage(html) {
 }
 
 // Exact numbers come from Setup's own page; it counts only what Salesforce counts (no comments, no @isTest classes, no managed packages) and shows a raised limit.
-async function apexUsageFromSetup(conn) {
+export async function apexUsageFromSetup(conn) {
   try {
-    const r = await fetch(`${conn.baseUrl}/01p`, { credentials: 'include' });
+    const r = await fetch(`${conn.baseUrl}/01p`, { credentials: 'include', redirect: 'error' });
     return r.ok ? parseApexUsage(await r.text()) : null;
   } catch { return null; }
 }

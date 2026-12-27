@@ -1,3 +1,4 @@
+import { ranges } from './coverage.js';
 import { $, $$, esc, arr, toCSV, download, copyText, stamp, fmtDate, fmtDuration, pct, statusBadge, bar, spinner, errorBox, empty, table, toast } from '../util.js';
 import { confirmWrite } from '../guard.js';
 import { explainHtml, explain } from '../explainer.js';
@@ -258,6 +259,7 @@ export function mount(root, ctx) {
     { key: 'name', label: 'Class / Trigger' }, { key: 'type', label: 'Type' },
     { key: '_pct', label: 'Coverage', render: (c) => c._pct == null ? '' : `${bar(c._pct)} ${c._pct}%` },
     { key: '_miss', label: 'Lines not covered', render: (c) => `${c._miss} / ${c._total}` },
+    { key: '_lines', label: 'Which lines', render: (c) => `<span class="mini">${esc(ranges(arr(c.locationsNotCovered).map((l) => Number(l.line)).filter(Boolean)) || '—')}</span>` },
   ], cov)}` : ''}
 
       ${succ.length ? `<h4>✅ Components (${succ.length})</h4>

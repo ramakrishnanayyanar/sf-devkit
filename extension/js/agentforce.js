@@ -121,9 +121,65 @@ export function actionValue(text, param) {
   return t;
 }
 
+/** A record for an SObject input: its fields (no nulls, no address / location objects), typed for the action. Pure. */
+export function recordInput(rec, type) {
+  const out = { attributes: { type } };
+  for (const [k, v] of Object.entries(rec || {})) if (k !== 'attributes' && v !== null && typeof v !== 'object') out[k] = v;
+  return out;
+}
 export async function runAction(conn, a, inputs) {
   const t0 = Date.now();
   const res = await conn.rest(`/actions/custom/${a.kind}/${encodeURIComponent(a.name)}`, { method: 'POST', body: { inputs: [inputs] } });
   const r = (res || [])[0] || {};
   return { ms: Date.now() - t0, ok: !!r.isSuccess, outputs: r.outputValues || {}, errors: (r.errors || []).map((e) => `${e.statusCode || ''} ${e.message || ''}`.trim()) };
+}
+
+// ---------- Talking to an agent ----------
+// Every active agent is an invocable action "generateAiAgentResponse/<agent API name>" (Spring '25+), callable with the
+// user's own session: no connected app or JWT needed, unlike the Agent API.
+export async function listAgents(conn) {
+  const r = await conn.rest('/actions/custom/generateAiAgentResponse');
+  return (r.actions || []).map((a) => ({ name: a.name, label: a.label || a.name })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** The agent's answer as text: plain text, or JSON with value / message / text (shapes seen from the action). Pure. */
+export function agentText(v) {
+  if (v == null) return '';
+  if (typeof v !== 'string') return agentText(v.value ?? v.message ?? v.text ?? JSON.stringify(v));
+  const s = v.trim();
+  if (/^[[{]/.test(s)) {
+    try {
+      const j = JSON.parse(s);
+      const parts = (Array.isArray(j) ? j : [j]).map((x) => (typeof x === 'string' ? x : x.value ?? x.message ?? x.text ?? '')).filter(Boolean);
+      if (parts.length) return parts.join('\n\n');
+    } catch { /* plain text that starts with a bracket */ }
+  }
+  return v;
+}
+
+export async function askAgent(conn, agent, userMessage, sessionId = '') {
+  const t0 = Date.now();
+  const res = await conn.rest(`/actions/custom/generateAiAgentResponse/${encodeURIComponent(agent)}`, { method: 'POST', body: { inputs: [{ userMessage, ...(sessionId ? { sessionId } : {}) }] } });
+  const r = (res || [])[0] || {};
+  const o = r.outputValues || {};
+  if (!r.isSuccess) throw new Error((r.errors || []).map((e) => e.message || e.statusCode).join('; ') || 'The agent did not answer.');
+  return { ms: Date.now() - t0, text: agentText(o.agentResponse ?? o.response ?? o.output), sessionId: o.sessionId || sessionId, raw: o };
+}
+
+/**
+ * Test cases, one per line: "question | must contain ; another | !must not contain". Lines starting with # are skipped.
+ * Checks are case-insensitive. Pure.
+ */
+export function parseTests(text) {
+  return String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
+    const [q, ...rest] = l.split('|');
+    const checks = rest.join('|').split(';').map((x) => x.trim()).filter(Boolean);
+    return { q: q.trim(), want: checks.filter((c) => !c.startsWith('!')), avoid: checks.filter((c) => c.startsWith('!')).map((c) => c.slice(1).trim()).filter(Boolean) };
+  }).filter((t) => t.q);
+}
+export function checkAnswer(text, t) {
+  const low = String(text || '').toLowerCase();
+  const missing = t.want.filter((w) => !low.includes(w.toLowerCase()));
+  const found = t.avoid.filter((w) => low.includes(w.toLowerCase()));
+  return { pass: !missing.length && !found.length, missing, found };
 }

@@ -1,16 +1,20 @@
 import { diffHtml } from '../diff.js';
-import { $, esc, fmtDate, spinner, errorBox, empty, table, download, stamp, toast, copyText, toCSV, debounce } from '../util.js';
+import { $, esc, fmtDate, spinner, errorBox, empty, table, download, stamp, toast, copyText, toCSV, debounce, load, save, modal } from '../util.js';
 import { flowRuns, runPath, refNames, traceRef, flowUses, focusIds, collapseIds, subGraph, describeNode, readingOrder, executionOrder } from '../flowtools.js';
 import { loadAutomation } from '../automation.js';
 import { findSessions, SFConnection } from '../sf.js';
 import { buildReportHtml } from '../access-core.js';
 import { downloadXlsx } from '../xlsx.js';
 import { askClaude, SF_SYSTEM } from '../ai.js';
-import { buildFlowGraph, renderFlowSvg, lintFlow, diffFlows, diffEdges, diffMeta, edgeKey, flowXml, toMermaid, KINDS, nodeSub, valueText } from '../flowviz.js';
+import { runMode, flowVars, debugApex, readPieces, limitsFromLog, flowKind, screenUrl, outputDiffs } from '../flowdebug.js';
+import { confirmWrite } from '../guard.js';
+import { flowApexTest } from '../more.js';
+import { buildFlowGraph, renderFlowSvg, lintFlow, diffFlows, diffEdges, diffMeta, edgeKey, flowXml, toMermaid, KINDS, nodeSub, valueText, changeSummary } from '../flowviz.js';
 
+const RICH_FIELDS = 'Description, TriggerObjectOrEventLabel, RecordTriggerType';
 const LIST_FIELDS = 'Id, DurableId, ApiName, Label, ProcessType, TriggerType, IsActive, ActiveVersionId, LatestVersionId, LastModifiedDate, LastModifiedBy, NamespacePrefix';
 const SEV = { high: '🔴 High', medium: '🟠 Medium', warning: '🟡 Warning', low: '🔵 Low' };
-const TOOLS = { trace: '🔍 Trace a field / variable', replay: '🐞 Replay a debug log', uses: '🔗 Where used', versions: '🕒 Version timeline', doc: '📄 Document', org: '🌐 Compare with another org' };
+const TOOLS = { debug: '▶ Debug (run with inputs)', trace: '🔍 Trace a field / variable', replay: '🐞 Replay a debug log', uses: '🔗 Where used', versions: '🕒 Version timeline', doc: '📄 Document', org: '🌐 Compare with another org' };
 async function pool(items, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) await fn(items[i++]); })); }
 const printHtml = (html) => { const fr = Object.assign(document.createElement('iframe'), { srcdoc: html }); fr.style.cssText = 'position:fixed;width:0;height:0;border:0'; fr.onload = () => { fr.contentWindow.print(); setTimeout(() => fr.remove(), 60000); }; document.body.append(fr); };
 
@@ -27,16 +31,17 @@ export function mount(root, ctx) {
   let tool = '';
 
   root.innerHTML = `
-    <div class="pane-head"><h2>🌊 Flow Visualizer</h2><p class="sub">See any flow as a diagram without opening Flow Builder: every element, outcome, loop and fault path. Checks it for problems (queries and DML inside loops, missing fault paths, hard-coded Ids, no entry conditions…), compares versions or orgs, replays a debug log on the diagram, traces fields, documents the flow, and exports SVG, Mermaid and CSV.</p></div>
+    <div class="pane-head"><h2>🌊 Flow Visualizer</h2><p class="sub">See any flow as a diagram without opening Flow Builder: every element, outcome, loop and fault path. Checks it for problems (queries and DML inside loops, missing fault paths, hard-coded Ids, no entry conditions…), debugs it with your inputs like Flow Builder (rolled back, path drawn on the diagram), compares versions or orgs, replays a debug log on the diagram, traces fields, documents the flow, and exports SVG, Mermaid and CSV.</p></div>
     <div class="toolbar"><button class="btn primary" data-a="list">📋 Load flows</button>
       <input class="input" data-el="q" placeholder="Filter flows…">
-      <select class="input" data-el="type"><option value="">All types</option></select>
+      <select class="input" data-el="sort" title="Sort"><option value="name">Sort: Name</option><option value="mod">Sort: Recently changed</option><option value="type">Sort: Type</option></select>
       <label class="chk"><input type="checkbox" data-el="active"> Active only</label>
       <label class="chk"><input type="checkbox" data-el="nomanaged" checked> Hide managed</label>
       <span class="grow"></span><span class="muted" data-el="count"></span></div>
     <div class="toolbar"><button class="btn sm" data-a="health" title="Check every flow in the list above for problems">🩺 Health of all flows</button>
       <span class="muted mini">or</span><input class="input sm" data-el="obj" placeholder="Object API name, e.g. Account" style="width:220px"><button class="btn sm" data-a="order" title="Flows, triggers and validation rules on this object in the order Salesforce runs them">🧭 Order of execution</button></div>
-    <div data-el="list" style="max-height:300px;overflow:auto">${empty('Click Load flows.')}</div>
+    <div data-el="sum"></div><div class="fv-chips" data-el="chips"></div>
+    <div data-el="list" class="fv-list">${empty('Click Load flows.')}</div>
     <div data-el="extra"></div>
     <div data-el="view"></div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
@@ -45,30 +50,54 @@ export function mount(root, ctx) {
     el('list').innerHTML = spinner('Reading flows…');
     try {
       let r;
-      try { r = await conn.query(`SELECT ${LIST_FIELDS} FROM FlowDefinitionView ORDER BY Label`); } catch (e) { r = await conn.query('SELECT Id, DurableId, ApiName, Label, ProcessType, IsActive, ActiveVersionId, LatestVersionId, LastModifiedDate FROM FlowDefinitionView ORDER BY Label'); }
-      flows = r.records || [];
-      const types = [...new Set(flows.map((f) => f.ProcessType).filter(Boolean))].sort();
-      el('type').innerHTML = '<option value="">All types</option>' + types.map((t) => `<option>${esc(t)}</option>`).join('');
-      drawList();
+      // Newest fields first; older API versions lack some, so fall back step by step.
+      for (const q of [`SELECT ${LIST_FIELDS}, ${RICH_FIELDS} FROM FlowDefinitionView ORDER BY Label`, `SELECT ${LIST_FIELDS} FROM FlowDefinitionView ORDER BY Label`, 'SELECT Id, DurableId, ApiName, Label, ProcessType, IsActive, ActiveVersionId, LatestVersionId, LastModifiedDate FROM FlowDefinitionView ORDER BY Label']) {
+        try { r = await conn.query(q); break; } catch (e) { if (q.startsWith('SELECT Id, DurableId, ApiName, Label, ProcessType, IsActive')) throw e; }
+      }
+      flows = (r.records || []).map((f) => ({ ...f, kind: flowKind(f) }));
+      drawSummary(); drawList();
     } catch (e) { el('list').innerHTML = errorBox(e); }
   }
   function shown() {
     const q = el('q').value.trim().toLowerCase();
-    const t = el('type').value;
-    return flows.filter((f) => (!q || `${f.Label} ${f.ApiName}`.toLowerCase().includes(q)) && (!t || f.ProcessType === t)
-      && (!el('active').checked || f.IsActive) && (!el('nomanaged').checked || !isManagedNs(f.NamespacePrefix)));
+    const t = typeFilter;
+    const sort = el('sort').value;
+    return flows.filter((f) => (!q || `${f.Label} ${f.ApiName} ${f.TriggerObjectOrEventLabel || ''} ${f.kind.label}`.toLowerCase().includes(q)) && (!t || f.kind.group === t)
+      && (!el('active').checked || f.IsActive) && (!el('nomanaged').checked || !isManagedNs(f.NamespacePrefix)))
+      .sort(sort === 'mod' ? (a, b) => String(b.LastModifiedDate).localeCompare(String(a.LastModifiedDate)) : sort === 'type' ? (a, b) => a.kind.label.localeCompare(b.kind.label) || a.Label.localeCompare(b.Label) : () => 0);
   }
+  let typeFilter = '';
+  // Counts at the top, and one chip per flow type to filter by (with the managed / active filters applied).
+  function drawSummary() {
+    const base = flows.filter((f) => (!el('active').checked || f.IsActive) && (!el('nomanaged').checked || !isManagedNs(f.NamespacePrefix)));
+    const week = Date.now() - 7 * 864e5;
+    const legacy = base.filter((f) => f.kind.key === 'legacy' && f.IsActive).length;
+    const inactive = base.filter((f) => !f.IsActive).length;
+    el('sum').innerHTML = `<div class="cards small">
+      <div class="card"><div class="v">${base.length}</div><div class="l">flows</div></div>
+      <div class="card ok"><div class="v">${base.length - inactive}</div><div class="l">active</div></div>
+      <div class="card"><div class="v">${inactive}</div><div class="l">inactive${inactive ? ' · clean up in 🧽 Flow Cleanup' : ''}</div></div>
+      <div class="card"><div class="v">${base.filter((f) => Date.parse(f.LastModifiedDate) > week).length}</div><div class="l">changed in the last 7 days</div></div>
+      ${legacy ? `<div class="card warn" title="Process Builder and Workflow Rules are retired: move them to flows (Setup → Migrate to Flow)"><div class="v">${legacy}</div><div class="l">active Process Builders to migrate</div></div>` : ''}</div>`;
+    const groups = new Map();
+    for (const f of base) { const g = groups.get(f.kind.group) || { icon: f.kind.icon, n: 0, cls: f.kind.cls }; g.n++; groups.set(f.kind.group, g); }
+    el('chips').innerHTML = `<button class="fv-chip ${typeFilter ? '' : 'on'}" data-ftype="">All <b>${base.length}</b></button>`
+      + [...groups].sort((a, b) => b[1].n - a[1].n).map(([g, x]) => `<button class="fv-chip ${x.cls} ${typeFilter === g ? 'on' : ''}" data-ftype="${esc(g)}">${x.icon} ${esc(g)} <b>${x.n}</b></button>`).join('');
+  }
+  const ago = (d) => { const s = (Date.now() - Date.parse(d)) / 1000; return !d ? '' : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : s < 86400 * 60 ? `${Math.round(s / 86400)} days ago` : fmtDate(d); };
+  const triggerText = (f) => (f.TriggerObjectOrEventLabel ? `${f.TriggerObjectOrEventLabel}${f.RecordTriggerType ? ` · ${({ Create: 'created', Update: 'updated', CreateAndUpdate: 'created or updated', Delete: 'deleted' })[f.RecordTriggerType] || f.RecordTriggerType}` : ''}` : '');
   function drawList() {
     const list = shown();
     el('count').textContent = `${list.length} of ${flows.length} flows`;
-    el('list').innerHTML = list.length ? table([
-      { key: 'Label', label: 'Flow', render: (f) => `<a href="#" data-open="${esc(f.ApiName)}">${esc(f.Label)}</a><div class="muted mini">${esc(f.ApiName)}</div>` },
-      { key: 'ProcessType', label: 'Type', render: (f) => esc(f.ProcessType || '') + (f.TriggerType ? `<div class="muted mini">${esc(f.TriggerType)}</div>` : '') },
-      { key: 'IsActive', label: 'Status', render: (f) => (f.IsActive ? '<span class="t">Active</span>' : '<span class="muted">Inactive</span>') },
-      { key: 'LastModifiedDate', label: 'Modified', render: (f) => esc(fmtDate(f.LastModifiedDate)) + (f.LastModifiedBy ? `<div class="muted mini">${esc(f.LastModifiedBy)}</div>` : '') },
-    ], list, { maxRows: 1000 }) : empty('No flows match.');
+    el('list').innerHTML = list.length ? list.slice(0, 1000).map((f) => `<div class="fv-row ${f.IsActive ? '' : 'off'}">
+        <span class="fv-ico ${f.kind.cls}" title="${esc(f.kind.label)}">${f.kind.icon}</span>
+        <div class="fv-main"><a href="#" data-open="${esc(f.ApiName)}" class="fv-name">${esc(f.Label)}</a> <span class="muted mini">${esc(f.ApiName)}</span>
+          <div class="fv-sub"><span class="fv-type ${f.kind.cls}">${esc(f.kind.label)}</span>${triggerText(f) ? `<span>🎯 ${esc(triggerText(f))}</span>` : ''}${f.NamespacePrefix ? `<span class="muted">📦 ${esc(f.NamespacePrefix)}</span>` : ''}${f.Description ? `<span class="muted fv-desc" title="${esc(f.Description)}">${esc(f.Description)}</span>` : ''}</div></div>
+        <span class="fv-status ${f.IsActive ? 'on' : ''}">${f.IsActive ? '● Active' : '○ Inactive'}</span>
+        <span class="fv-when" title="${esc(fmtDate(f.LastModifiedDate))}">${esc(ago(f.LastModifiedDate))}${f.LastModifiedBy ? `<br><span class="muted mini">${esc(f.LastModifiedBy)}</span>` : ''}</span>
+        <span class="fv-acts"><button class="btn sm" data-open="${esc(f.ApiName)}">Open</button>${['auto', 'before', 'after', 'delete', 'screen'].includes(f.kind.key) && f.IsActive ? `<button class="btn sm" data-dbg="${esc(f.ApiName)}" title="Run it with inputs, rolled back">▶ Debug</button>` : ''}<a class="btn sm ghost" target="_blank" rel="noopener" title="Open in Flow Builder" href="${esc(conn.lightningUrl)}/builder_platform_interaction/flowBuilder.app?flowId=${esc(f.ActiveVersionId || f.LatestVersionId || '')}">↗</a></span>
+      </div>`).join('') : empty('No flows match.');
   }
-
   async function openFlow(apiName, versionId) {
     const def = flows.find((f) => f.ApiName === apiName);
     if (!def) return;
@@ -105,11 +134,11 @@ export function mount(root, ctx) {
     const counts = Object.entries(m.count).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${(KINDS[k] || {}).label || k} ${n}`).join(' · ');
     el('view').innerHTML = `
       <div class="card" style="margin-top:14px">
-        <div class="toolbar"><b style="font-size:15px">${esc(def.Label)}</b><span class="muted">${esc(def.ApiName)}</span><span class="grow"></span>
+        <div class="toolbar"><span class="fv-ico ${(def.kind || flowKind(def)).cls}">${(def.kind || flowKind(def)).icon}</span><b style="font-size:15px">${esc(def.Label)}</b><span class="fv-type ${(def.kind || flowKind(def)).cls}">${esc((def.kind || flowKind(def)).label)}</span><span class="muted">${esc(def.ApiName)}</span><span class="grow"></span>
           <label>Version <select class="input" data-el="ver">${vopt}</select></label>
           <a class="btn sm" target="_blank" rel="noopener" href="${esc(conn.lightningUrl)}/builder_platform_interaction/flowBuilder.app?flowId=${esc(cur.versionId)}">↗ Open in Flow Builder</a></div>
         <div class="cards small">
-          <div class="card"><div class="v sm">${esc(m.processType || '—')}</div><div class="l">Type</div></div>
+          <div class="card"><div class="v sm">${esc((def.kind || flowKind(def)).label)}</div><div class="l">Type · ${esc(m.processType || '')}</div></div>
           <div class="card"><div class="v sm">${esc(m.object ? `${m.object} · ${m.recordTriggerType}` : m.triggerType || '—')}</div><div class="l">Trigger</div></div>
           <div class="card"><div class="v sm">${esc(m.status || '—')}</div><div class="l">Status</div></div>
           <div class="card"><div class="v sm">${esc(m.apiVersion || '—')}</div><div class="l">API version</div></div>
@@ -228,6 +257,7 @@ export function mount(root, ctx) {
       <div class="cards small"><div class="card ok"><div class="v">${n('added')}</div><div class="l">🟢 New elements</div></div><div class="card bad"><div class="v">${n('removed')}</div><div class="l">🔴 Removed</div></div>
         <div class="card warn"><div class="v">${n('changed')}</div><div class="l">🟠 Edited</div></div><div class="card"><div class="v">+${de.added.length} / −${de.removed.length}</div><div class="l">Connectors</div></div>
         <div class="card"><div class="v">${dm.length}</div><div class="l">Flow settings</div></div></div>
+      <div class="ok-box">📝 <b>In short:</b> ${esc(changeSummary(d, de, dm))} <button class="btn sm ghost" data-copysum title="Copy for a release note or a pull request">📋</button></div>
       <div class="toolbar"><button class="btn sm${cmp.view === 'side' ? ' primary' : ''}" data-cv="side">🖼 Side by side</button><button class="btn sm${cmp.view === 'list' ? ' primary' : ''}" data-cv="list">📋 Changes list (${rows.length})</button><button class="btn sm${cmp.view === 'xml' ? ' primary' : ''}" data-cv="xml">🧾 XML diff</button>
         <span class="grow"></span><span class="mini"><span class="fv-key add">NEW</span> added <span class="fv-key del">GONE</span> removed <span class="fv-key chg">EDIT</span> edited · thick green / dashed red lines = new / removed connectors</span></div>`;
     if (cmp.view === 'xml') {
@@ -284,8 +314,8 @@ export function mount(root, ctx) {
     root.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
     const box = el('tool');
     if (!tool) { box.innerHTML = ''; setOverlay(null); return; }
-    if (tool !== 'trace' && tool !== 'replay') setOverlay(null);
-    ({ trace: toolTrace, replay: toolReplay, uses: toolUses, versions: toolVersions, doc: toolDoc, org: toolOrg })[tool](box);
+    if (!['trace', 'replay', 'debug'].includes(tool)) setOverlay(null);
+    ({ debug: toolDebug, trace: toolTrace, replay: toolReplay, uses: toolUses, versions: toolVersions, doc: toolDoc, org: toolOrg })[tool](box);
   }
 
   // 🔍 where a field or variable is set and read
@@ -332,7 +362,7 @@ export function mount(root, ctx) {
     sel.innerHTML = runs.map((r, i) => `<option value="${i}" ${r === (mine[0] || runs[0]) ? 'selected' : ''}>${esc(r.flow)} · ${r.steps.length} steps${r.steps.some((x) => x.error) ? ' · ❌ error' : ''}</option>`).join('');
     showRun(runs.indexOf(mine[0] || runs[0]));
   }
-  function showRun(i) {
+  function showRun(i, box = el('rres')) {
     const r = runs[i];
     const p = runPath(cur.graph, r);
     const hl = {}; const tags = {}; const em = {};
@@ -342,12 +372,229 @@ export function mount(root, ctx) {
     for (const e of p.edges) em[edgeKey(e)] = 'run';
     setOverlay({ hl, tags, edgeMarks: em });
     const other = ![cur.def.Label, cur.def.ApiName].includes(r.flow);
-    el('rres').innerHTML = `${other ? `<div class="note">This run is of "${esc(r.flow)}", not the flow on screen. Only matching element names are drawn.</div>` : ''}
+    box.innerHTML = `${other ? `<div class="note">This run is of "${esc(r.flow)}", not the flow on screen. Only matching element names are drawn.</div>` : ''}
       ${!p.visited.size ? '<div class="note">None of the logged elements are in this version. Is the log from another version?</div>' : ''}
       <div class="cards small"><div class="card"><div class="v">${r.steps.length}</div><div class="l">Steps run</div></div><div class="card ${p.errors.size ? 'bad' : 'ok'}"><div class="v">${p.errors.size}</div><div class="l">Errors</div></div><div class="card"><div class="v">${p.outcomes.length}</div><div class="l">Outcomes taken</div></div></div>
       ${table([{ key: 'n', label: '#' }, { key: 'name', label: 'Element', render: (x) => goBtn(x.name) }, { key: 'type', label: 'Type' }, { key: 'error', label: 'Error', render: (x) => (x.error ? `<span class="bad">${esc(x.error)}</span>` : '') }], r.steps.map((x, k) => ({ ...x, n: k + 1 })))}
       ${r.rules.length ? `<h4>Decision outcomes</h4>${table([{ key: 'name', label: 'Outcome' }, { key: 'result', label: 'Result', render: (x) => (String(x.result) === 'true' ? '✅ true' : '⬜ false') }], r.rules)}` : ''}
       ${r.values.length ? `<h4>Values set during the run</h4>${table([{ key: 'name', label: 'Variable / field' }, { key: 'value', label: 'Value', render: (x) => `<code>${esc(x.value)}</code>` }], r.values, { maxRows: 300 })}` : ''}`;
+  }
+
+  // ▶ Debug, like Flow Builder: inputs (or a record created / updated), rolled back by default, then the path on the diagram.
+  const typeIn = { Boolean: 'checkbox', Number: 'number', Currency: 'number', Date: 'date', DateTime: 'datetime-local' };
+  let dbg = null;
+  async function toolDebug(box) {
+    const md = cur.graph.md; const mode = runMode(md); const { inputs, outputs } = flowVars(md);
+    const s = md.start || {};
+    const activeId = cur.def.ActiveVersionId;
+    const verNote = activeId && cur.versionId !== activeId ? '<div class="warn-box">You are looking at an inactive version. Debug runs the <b>active</b> version (Salesforce runs only that one from Apex).</div>'
+      : !activeId ? '<div class="warn-box">This flow has no active version. Activate it first: Salesforce runs only active flows from Apex.</div>' : '';
+    if (mode === 'screen') { screenDebug(box, inputs, verNote); return; }
+    if (mode === 'unsupported') { box.innerHTML = `<div class="note">${esc(s.triggerType)} flows start on their own schedule or event, so they cannot be started from here. Debug the logic in an autolaunched subflow, or use Replay a debug log after it runs.</div>`; return; }
+    const saved = await load(`flowDbg:${conn.orgId}:${cur.def.ApiName}`, null);
+    dbg = { mode, inputs, outputs, object: s.object, fields: {} };
+    box.innerHTML = `${verNote}
+      <div class="fd-head"><b>${mode === 'record' ? `Run as if a <code>${esc(s.object)}</code> record was saved` : 'Set input variables'}</b>
+        <span class="muted mini">${mode === 'record' ? `Trigger: ${esc(({ Create: 'created', Update: 'updated', CreateAndUpdate: 'created or updated', Delete: 'deleted' })[s.recordTriggerType] || s.recordTriggerType || '')} · ${esc(s.triggerType === 'RecordBeforeSave' ? 'before save' : 'after save')}` : `${inputs.length} input(s) · ${outputs.length} output(s)`}</span></div>
+      ${mode === 'record' ? `
+        <div class="fd-grid">
+          <label>Record <span class="fd-rec"><input class="input" data-el="fdRec" list="fd-recs" placeholder="Search ${esc(s.object)} or paste an Id" autocomplete="off"><datalist id="fd-recs"></datalist></span></label>
+          <label>Run as <select class="input" data-el="fdAs"><option value="update">Updated (save the record)</option><option value="create">Created (a copy of it)</option></select></label>
+        </div>
+        <label class="fd-block"><span>Field changes before saving <span class="muted mini">one per line, <code>Field = value</code>: makes ISCHANGED and entry conditions true</span></span>
+          <textarea class="input code" rows="3" data-el="fdChanges" placeholder="Status = Closed&#10;Amount = 5000"></textarea></label>`
+    : inputs.length ? `<div class="fd-grid">${inputs.map((v, i) => `<label title="${esc(v.description)}"><span><b>${esc(v.name)}</b> <span class="muted mini">${esc(v.type === 'SObject' ? v.object : v.type)}${v.many ? ' · list' : ''}</span></span>
+        ${v.type === 'Boolean' && !v.many ? `<select class="input" data-fdin="${i}"><option value="">(not set)</option><option>true</option><option>false</option></select>`
+          : v.type === 'SObject' ? `<input class="input" data-fdin="${i}" list="fd-r${i}" placeholder="${v.many ? 'Record Ids, comma separated' : `Search ${esc(v.object)} or paste an Id`}" autocomplete="off"><datalist id="fd-r${i}"></datalist>`
+            : v.many ? `<input class="input" data-fdin="${i}" placeholder="Values, comma separated">`
+              : `<input class="input" data-fdin="${i}" type="${typeIn[v.type] || 'text'}" ${typeIn[v.type] === 'number' ? 'step="any"' : ''}>`}</label>`).join('')}</div>`
+      : '<div class="muted">This flow has no input variables. Mark a variable "Available for input" in Flow Builder to set it here.</div>'}
+      <div class="toolbar"><label class="chk"><input type="checkbox" data-el="fdRoll" checked> ↩ Roll back changes (nothing is saved, like Flow Builder)</label><span class="grow"></span>
+        ${saved ? '<button class="btn sm ghost" data-a="fdload" title="Fill in the values from your last run">↺ Last values</button>' : ''}
+        <button class="btn primary" data-a="fdrun">▶ Run</button></div>
+      <div data-el="fdOut"></div>
+      <div class="fd-tests"><div class="toolbar"><b>🧪 Test cases</b><span class="muted mini">Save a run with its outputs; after you change the flow, run them all again (rolled back) to see what broke.</span><span class="grow"></span>
+        <button class="btn sm" data-a="fdsave" title="Saves the inputs and outputs of the last run">💾 Save last run as a test</button><button class="btn sm primary" data-a="fdtests">▶ Run all tests</button><button class="btn sm" data-a="fdapex" title="Turn these test cases into an Apex test class, for coverage and for deploys">🧪 Make Apex test class</button></div><div data-el="fdT"></div></div>`;
+    drawTests();
+    // Record pickers: latest records, filtered as you type.
+    const pick = async (inp, list, obj) => {
+      try {
+        if (!dbg.fields[obj]) { const d = await conn.describe(obj); dbg.fields[obj] = d; }
+        const nf = (dbg.fields[obj].fields.find((f) => f.nameField) || { name: 'Id' }).name;
+        const q = inp.value.trim(); const lit = q.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const r = await conn.query(`SELECT Id${nf !== 'Id' ? `, ${nf}` : ''} FROM ${obj}${q && nf !== 'Id' && !/^[a-zA-Z0-9]{15,18}$/.test(q) ? ` WHERE ${nf} LIKE '%${lit}%'` : ''} ORDER BY LastModifiedDate DESC LIMIT 20`);
+        list.innerHTML = r.records.map((x) => `<option value="${esc(x.Id)}">${esc(x[nf] || x.Id)}</option>`).join('');
+      } catch { /* the Id can still be typed */ }
+    };
+    const hook = (inp, list, obj) => { if (!inp) return; pick(inp, list, obj); inp.addEventListener('input', debounce(() => pick(inp, list, obj), 300)); };
+    if (mode === 'record') hook(el('fdRec'), $('#fd-recs', box), s.object);
+    inputs.forEach((v, i) => { if (v.type === 'SObject') hook(box.querySelector(`[data-fdin="${i}"]`), $(`#fd-r${i}`, box), v.object); });
+  }
+  // Screen flows: you click through the real screens in a new tab; debug logs (flow steps) are on for you, and the
+  // path is drawn here live as each screen is submitted. Real run: no rollback.
+  let watch = null;
+  const URL_TYPES = new Set(['String', 'Number', 'Currency', 'Boolean', 'Date', 'Picklist', 'Multipicklist']);
+  async function screenDebug(box, inputs, verNote) {
+    const ok = inputs.filter((v) => URL_TYPES.has(v.type) && !v.many);
+    const skip = inputs.filter((v) => !ok.includes(v));
+    const saved = await load(`flowDbg:${conn.orgId}:${cur.def.ApiName}`, null) || {};
+    box.innerHTML = `${verNote}
+      <div class="fd-head"><b>🖥 Debug a screen flow</b><span class="muted mini">You click through the real screens in a new tab; every step shows up here on the diagram as you go.</span></div>
+      ${ok.length ? `<div class="fd-grid">${ok.map((v) => `<label title="${esc(v.description)}"><span><b>${esc(v.name)}</b> <span class="muted mini">${esc(v.type)}</span></span>
+        ${v.type === 'Boolean' ? `<select class="input" data-sin="${esc(v.name)}"><option value="">(not set)</option><option ${saved[v.name] === 'true' ? 'selected' : ''}>true</option><option ${saved[v.name] === 'false' ? 'selected' : ''}>false</option></select>`
+          : `<input class="input" data-sin="${esc(v.name)}" type="${v.type === 'Date' ? 'date' : v.type === 'Number' || v.type === 'Currency' ? 'number' : 'text'}" step="any" value="${esc(saved[v.name] || '')}" placeholder="${/Id$/i.test(v.name) ? 'Record Id' : ''}">`}</label>`).join('')}</div>` : '<div class="muted">No input variables to set.</div>'}
+      ${skip.length ? `<div class="note">Salesforce can't pass ${skip.map((v) => `<code>${esc(v.name)}</code>`).join(', ')} in the flow URL (lists and records). Pass a record Id in a text variable and use Get Records instead, or debug these in Flow Builder.</div>` : ''}
+      <div class="warn-box">⚠️ This is a real run: whatever the flow saves is saved${conn.isProduction ? ' in PRODUCTION' : ''} (screen flows can't be rolled back from here). Debug logs are turned on for you for 30 minutes.</div>
+      <div class="toolbar"><span class="grow"></span><button class="btn sm" data-a="scrstop" hidden>⏹ Stop watching</button><button class="btn primary" data-a="scrrun">▶ Run in a new tab</button></div>
+      <div data-el="fdScr"></div><div data-el="fdPath"></div>`;
+  }
+  async function screenRun() {
+    const vals = Object.fromEntries([...el('tool').querySelectorAll('[data-sin]')].map((x) => [x.dataset.sin, x.value]));
+    if (!(await confirmWrite(conn, `Run ${cur.def.Label} for real? Anything it saves is saved${conn.isProduction ? ' in PRODUCTION' : ''}.`))) return;
+    save(`flowDbg:${conn.orgId}:${cur.def.ApiName}`, vals);
+    const st = el('fdScr');
+    st.innerHTML = spinner('Turning on debug logs…');
+    try { await conn.ensureTraceFlag(30, undefined, { flow: true }); } catch (e) { st.innerHTML = errorBox(e) + '<div class="note">Without debug logs the path cannot be shown, but the flow still runs.</div>'; }
+    const since = new Date(Date.now() - 15000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    window.open(screenUrl(conn.lightningUrl, cur.def.ApiName, cur.def.NamespacePrefix, vals), '_blank', 'noopener');
+    stopWatch();
+    const flowName = cur.def.ApiName; const bodies = new Map(); const t0 = Date.now();
+    watch = { timer: null };
+    const tick = async () => {
+      // Stop when the tool, the flow or the tab changed, or after 15 minutes.
+      if (!watch || !el('fdScr') || !cur || cur.def.ApiName !== flowName || Date.now() - t0 > 15 * 60000) { stopWatch(); return; }
+      try {
+        const logs = (await conn.query(`SELECT Id, StartTime, Operation FROM ApexLog WHERE LogUserId = '${conn.user.Id}' AND StartTime >= ${since} ORDER BY StartTime ASC LIMIT 100`, { tooling: true })).records;
+        for (const l of logs) if (!bodies.has(l.Id)) bodies.set(l.Id, await conn.logBody(l.Id).catch(() => ''));
+        runs = flowRuns(logs.map((l) => bodies.get(l.Id)).join('\n'));
+        const mine = runs.filter((x) => [cur.def.Label, cur.def.ApiName].includes(x.flow));
+        const steps = mine.reduce((a, r) => a + r.steps.length, 0);
+        const err = mine.some((r) => r.steps.some((x) => x.error));
+        el('fdScr').innerHTML = `<div class="${err ? 'error-box' : 'ok-box'}">${err ? '❌' : '👀'} Watching… ${logs.length} request(s) logged · <b>${steps}</b> step(s) of this flow so far${err ? ' · an element failed (red on the diagram)' : ''}. Click through the flow in the other tab; this updates every few seconds.</div>`;
+        if (mine.length) showRun(runs.indexOf(mine[mine.length - 1]), el('fdPath'));
+      } catch (e) { el('fdScr').innerHTML = errorBox(e); }
+    };
+    watch.timer = setInterval(tick, 4000);
+    el('tool').querySelector('[data-a="scrstop"]').hidden = false;
+    st.innerHTML = '<div class="ok-box">👀 The flow opened in a new tab. Click through its screens there; the path appears here as you go.</div>';
+  }
+  function stopWatch() {
+    if (watch) clearInterval(watch.timer);
+    watch = null;
+    const b = el('tool') && el('tool').querySelector('[data-a="scrstop"]'); if (b) b.hidden = true;
+  }
+
+  const fieldNames = async (obj) => {
+    if (!dbg.fields[obj]) dbg.fields[obj] = await conn.describe(obj);
+    // shortcut: every queryable field, so the flow sees what it would see on save; long objects can make a big query
+    return dbg.fields[obj].fields.filter((f) => !/^(address|location|base64)$/.test(f.type)).map((f) => f.name);
+  };
+  let lastRun = null;
+  const testsKey = () => `flowTests:${conn.orgId}:${cur.def.ApiName}`;
+  async function drawTests(results) {
+    const box = el('fdT'); if (!box) return;
+    const tests = await load(testsKey(), []);
+    box.innerHTML = !tests.length ? '<div class="muted mini">No tests yet. Run the flow, check the result, then 💾 save it.</div>'
+      : table([{ key: 'name', label: 'Test' }, { key: 'in', label: 'Inputs', render: (t) => `<code class="mini">${esc(Object.entries(t.vals).filter(([, v]) => String(v).trim()).map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', '))}</code>` },
+        { key: 'r', label: 'Result', render: (t) => { const r = results && results[t.i]; return !r ? '<span class="muted">not run</span>' : r.pass ? '✅ Pass' : `❌ ${esc(r.why)}`; } },
+        { key: 'x', label: '', render: (t) => `<button class="btn sm ghost" data-tdel="${t.i}" title="Delete this test">🗑</button>` }], tests.map((t, i) => ({ ...t, i })), { rowAttrs: (t) => (results && results[t.i] && !results[t.i].pass ? 'class="row-bad"' : '') });
+  }
+  async function saveTest() {
+    if (!lastRun) { toast('Run the flow first', 'info'); return; }
+    const name = prompt('Name this test', `Test ${(await load(testsKey(), [])).length + 1}`); if (!name) return;
+    const tests = await load(testsKey(), []);
+    tests.push({ name, vals: lastRun.vals, expect: lastRun.outVals, wantErr: !!lastRun.err });
+    await save(testsKey(), tests); drawTests(); toast('Test saved', 'ok');
+  }
+  async function runTests() {
+    const tests = await load(testsKey(), []);
+    if (!tests.length) { toast('Save a test first', 'info'); return; }
+    const results = [];
+    for (const [i, t] of tests.entries()) {
+      el('fdT').innerHTML = spinner(`Test ${i + 1} of ${tests.length}: ${t.name}`);
+      applyVals(t.vals);
+      const r = await fdRun({ quiet: true });
+      const diffs = outputDiffs(t.expect, r.outVals || {});
+      const okErr = !!r.err === !!t.wantErr;
+      results.push({ pass: okErr && !diffs.length, why: !okErr ? (r.err ? `failed: ${r.err}` : 'expected an error, it passed') : diffs.map((d) => `${d.name}: want ${d.want}, got ${d.got}`).join(' · ') });
+    }
+    await drawTests(results);
+    const bad = results.filter((r) => !r.pass).length;
+    el('fdT').insertAdjacentHTML('afterbegin', `<div class="${bad ? 'error-box' : 'ok-box'}">${bad ? `❌ ${bad} of ${results.length} test(s) failed` : `✅ All ${results.length} test(s) passed`} (rolled back, nothing saved).</div>`);
+  }
+  function applyVals(v) {
+    if (dbg.mode === 'record') { el('fdRec').value = v.rec || ''; el('fdAs').value = v.as || 'update'; el('fdChanges').value = v.changes || ''; }
+    else dbg.inputs.forEach((x, i) => { box2(i).value = v[x.name] != null ? v[x.name] : ''; });
+  }
+  function fdValues() {
+    if (dbg.mode === 'record') return { rec: el('fdRec').value.trim(), as: el('fdAs').value, changes: el('fdChanges').value };
+    return Object.fromEntries(dbg.inputs.map((v, i) => [v.name, box2(i).value]));
+  }
+  const box2 = (i) => el('tool').querySelector(`[data-fdin="${i}"]`);
+  async function fdLoad() {
+    const v = await load(`flowDbg:${conn.orgId}:${cur.def.ApiName}`, null); if (!v) return;
+    applyVals(v);
+  }
+  // quiet: for test cases; always rolled back, nothing drawn, returns {err, outVals, steps}.
+  async function fdRun({ quiet = false } = {}) {
+    const out = quiet ? document.createElement('div') : el('fdOut');
+    const roll = quiet ? true : el('fdRoll').checked;
+    const fail = (e) => { out.innerHTML = errorBox(e); return { err: e.message || String(e) }; };
+    const vals = fdValues();
+    let code;
+    try {
+      if (dbg.mode === 'record') {
+        if (!vals.rec) { if (!quiet) toast(`Pick a ${dbg.object} record`, 'info'); return { err: 'No record picked' }; }
+        const d = dbg.fields[dbg.object] || (dbg.fields[dbg.object] = await conn.describe(dbg.object));
+        const changes = vals.changes.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/^(\w+)\s*=\s*(.*)$/); if (!m) throw new Error(`"${l}": write it as Field = value`);
+          const f = d.fields.find((x) => x.name.toLowerCase() === m[1].toLowerCase()); if (!f) throw new Error(`${dbg.object} has no field "${m[1]}"`);
+          const type = { boolean: 'Boolean', double: 'Number', currency: 'Number', percent: 'Number', int: 'Integer', date: 'Date', datetime: 'DateTime' }[f.type] || 'String';
+          return { field: f.name, type, text: m[2].trim() };
+        });
+        code = debugApex({ mode: 'record', flow: cur.def.ApiName, rollback: roll, record: { object: dbg.object, id: vals.rec, as: vals.as, fields: await fieldNames(dbg.object), changes } });
+      } else {
+        const inputs = [];
+        for (const [i, v] of dbg.inputs.entries()) {
+          let text = box2(i).value;
+          if (v.type === 'DateTime' && text) text = text.replace('T', ' ');
+          inputs.push({ v, text, fields: v.type === 'SObject' && text.trim() ? await fieldNames(v.object) : null });
+        }
+        code = debugApex({ mode: 'auto', flow: cur.def.ApiName, rollback: roll, inputs, outputs: dbg.outputs.map((o) => o.name) });
+      }
+    } catch (e) { return fail(e); }
+    if (!roll && !(await confirmWrite(conn, `Run ${cur.def.Label} WITHOUT rolling back? Every record it creates, changes or deletes is saved${conn.isProduction ? ' in PRODUCTION' : ''}.`))) return;
+    if (!quiet) save(`flowDbg:${conn.orgId}:${cur.def.ApiName}`, vals);
+    out.innerHTML = spinner('Running the flow…');
+    const t0 = Date.now();
+    let r;
+    try { r = await conn.executeAnonymousWithLog(code, [['Workflow', 'FINER'], ['Apex_code', 'ERROR'], ['Apex_profiling', 'INFO'], ['Validation', 'INFO']]); } catch (e) { return fail(e); }
+    const ms = Date.now() - t0;
+    if (!r.compiled) return fail(new Error(`Salesforce could not start the run: ${r.compileProblem}`));
+    const err = readPieces(r.debugLog, 'FDBG_ERR') || (!r.success ? r.exceptionMessage : '');
+    let outVals = {};
+    try { outVals = JSON.parse(readPieces(r.debugLog, 'FDBG_OUT') || '{}'); } catch { /* shown as empty */ }
+    const lim = limitsFromLog(r.debugLog);
+    runs = flowRuns(r.debugLog);
+    const mine = runs.filter((x) => [cur.def.Label, cur.def.ApiName].includes(x.flow));
+    const others = [...new Set(runs.filter((x) => !mine.includes(x)).map((x) => x.flow))];
+    if (quiet) return { err, outVals, steps: mine[0] ? mine[0].steps.length : 0, ms };
+    lastRun = { vals, outVals, err };
+    const show = (v) => (v == null ? '<span class="muted">null</span>' : `<code>${esc(typeof v === 'object' ? JSON.stringify(v, null, 1) : String(v))}</code>`);
+    out.innerHTML = `
+      <div class="cards small">
+        <div class="card ${err ? 'bad' : 'ok'}"><div class="v">${err ? '❌ Failed' : '✅ Done'}</div><div class="l">${(ms / 1000).toFixed(1)} s · ${roll ? '↩ rolled back' : '💾 saved'}</div></div>
+        ${mine[0] ? `<div class="card"><div class="v">${mine[0].steps.length}</div><div class="l">elements run</div></div>` : ''}
+        ${lim.map((l) => `<div class="card ${l.used / l.max > 0.8 ? 'bad' : l.used / l.max > 0.5 ? 'warn' : ''}"><div class="v">${l.used.toLocaleString()}</div><div class="l">${esc(l.name.replace(/^Number of |^Maximum /, ''))} of ${l.max.toLocaleString()}</div></div>`).join('')}
+      </div>
+      ${err ? `<div class="error-box"><span class="emsg">⚠️ ${esc(err)}</span></div>` : ''}
+      ${!mine.length ? `<div class="note">${dbg.mode === 'record' ? `The save did not start this flow: its entry conditions were not met, or it starts on a different change. Try field changes that meet the entry conditions${others.length ? `. Flows that did run: ${others.map(esc).join(', ')}` : ''}.` : 'No flow steps came back in the log.'}</div>` : ''}
+      ${Object.keys(outVals).length ? `<h4>${dbg.mode === 'record' ? 'Result' : 'Output variables'}</h4>${table([{ key: 'k', label: 'Variable' }, { key: 'v', label: 'Value', render: (x) => show(x.v) }], Object.entries(outVals).map(([k, v]) => ({ k, v })))}` : ''}
+      ${others.length && mine.length ? `<div class="note">Also ran in the same save: ${others.map(esc).join(', ')}</div>` : ''}
+      <div data-el="fdPath"></div>
+      <details><summary class="mini">Debug log (${Math.round((r.debugLog || '').length / 1024)} KB)</summary><div class="toolbar"><button class="btn sm" data-a="fdlog">⬇ Download log</button></div></details>`;
+    dbg.lastLog = r.debugLog;
+    if (mine.length) { showRun(runs.indexOf(mine[0]), el('fdPath')); el('dia')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
   }
 
   // 🔗 what this flow uses and who uses it
@@ -494,7 +741,7 @@ export function mount(root, ctx) {
 
   root.addEventListener('input', (e) => { if (e.target === el('q') && flows.length) drawList(); });
   root.addEventListener('change', (e) => {
-    if (e.target.matches('[data-el="type"],[data-el="active"],[data-el="nomanaged"]') && flows.length) drawList();
+    if (e.target.matches('[data-el="sort"],[data-el="active"],[data-el="nomanaged"]') && flows.length) { drawSummary(); drawList(); }
     if (e.target.matches('[data-el="ver"]')) openFlow(cur.def.ApiName, e.target.value);
     if (e.target.matches('[data-el="cmp"]')) compare(e.target.value);
     if (e.target.matches('[data-el="rrun"]')) showRun(+e.target.value);
@@ -504,6 +751,13 @@ export function mount(root, ctx) {
     }
   });
   root.addEventListener('click', (e) => {
+    if (e.target.closest('[data-copysum]') && cmp) { copyText(`${cur.def.Label}: ${changeSummary(cmp.d, cmp.de, cmp.dm)}`); toast('Copied', 'ok'); return; }
+    const td = e.target.closest('[data-tdel]');
+    if (td) { (async () => { const t = await load(testsKey(), []); t.splice(+td.dataset.tdel, 1); await save(testsKey(), t); drawTests(); })(); return; }
+    const ft = e.target.closest('[data-ftype]');
+    if (ft) { typeFilter = ft.dataset.ftype; drawSummary(); drawList(); return; }
+    const dg = e.target.closest('[data-dbg]');
+    if (dg) { e.preventDefault(); openFlow(dg.dataset.dbg).then(() => { if (cur && cur.def.ApiName === dg.dataset.dbg) { openTool('debug'); el('tool').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }); return; }
     const o = e.target.closest('[data-open]');
     if (o) { e.preventDefault(); cur = null; (flows.length ? Promise.resolve() : loadList()).then(() => openFlow(o.dataset.open)); return; }
     const tb = e.target.closest('[data-tool]');
@@ -555,6 +809,27 @@ export function mount(root, ctx) {
     if (act === 'showall') { viewMode = null; drawDiagram(); return; }
     if (act === 'traceclear') { el('tq').value = ''; el('tres').innerHTML = ''; setOverlay(null); return; }
     if (act === 'rlogs') { loadLogs(); return; }
+    if (act === 'fdrun') { fdRun(); return; }
+    if (act === 'fdsave') { saveTest(); return; }
+    if (act === 'fdapex') { (async () => {
+      const tests = await load(testsKey(), []);
+      if (!tests.length) { toast('Save a test first', 'info'); return; }
+      if (runMode(cur.graph.md) !== 'auto') toast('Record-triggered flows run on DML: the class starts the flow directly; for triggers, insert or update records in the test instead.', 'info');
+      const code = flowApexTest(cur.def.ApiName, tests, flowVars(cur.graph.md));
+      const cls = code.match(/class (\w+)/)[1];
+      const body = modal(`🧪 ${cls}`, `<p class="muted mini">One test method per saved test case. Inputs go in, outputs are checked with System.assertEquals; cases that should fail check that the flow throws. Review it, then create it.</p><pre class="log" style="max-height:55vh;overflow:auto">${esc(code)}</pre>
+        <div class="toolbar"><span class="grow"></span><button class="btn" data-n="copy">📋 Copy</button><button class="btn" data-n="dl">⬇ ${esc(cls)}.cls</button><button class="btn primary" data-n="mk" ${conn.isProduction ? 'disabled title="Make it in a sandbox and deploy it"' : ''}>＋ Create the class in this org</button></div>`);
+      body.querySelector('[data-n="copy"]').onclick = () => copyText(code);
+      body.querySelector('[data-n="dl"]').onclick = () => download(`${cls}.cls`, code, 'text/plain');
+      body.querySelector('[data-n="mk"]').onclick = async () => {
+        try { await conn.tooling('/sobjects/ApexClass', { method: 'POST', body: { Name: cls, Body: code } }); body.closest('.modal').remove(); toast(`Created ${cls}`, 'ok'); ctx.go('codeedit', { arg: `apex:${cls}` }); } catch (e) { toast(e.message, 'bad'); }
+      };
+    })().catch((e) => toast(e.message, 'bad')); return; }
+    if (act === 'fdtests') { runTests(); return; }
+    if (act === 'scrrun') { screenRun(); return; }
+    if (act === 'scrstop') { stopWatch(); el('fdScr').insertAdjacentHTML('beforeend', '<div class="note">Stopped watching.</div>'); return; }
+    if (act === 'fdload') { fdLoad(); return; }
+    if (act === 'fdlog') { download(`${cur.def.ApiName}_debug_${stamp()}.log`, dbg.lastLog || '', 'text/plain'); return; }
     if (act === 'replay') { replay(); return; }
     if (act === 'replayclear') { el('rtext').value = ''; el('rres').innerHTML = ''; el('rrun').hidden = true; setOverlay(null); return; }
     if (act === 'usescsv') { download(`${cur.def.ApiName}_uses_${stamp()}.csv`, toCSV(['type', 'name', 'element'], el('tool').uses)); return; }

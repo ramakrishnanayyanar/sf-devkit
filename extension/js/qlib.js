@@ -20,14 +20,26 @@ export function addRun(hist, { q, tooling = false, rows = null, ms = null, org =
 export const ROW_RANGES = { '': [0, Infinity], zero: [0, 0], small: [1, 100], mid: [101, 2000], big: [2001, Infinity] };
 
 /** Filter history by text (query or object), object, row range key, days back and org. */
-export function filterHistory(hist, { text = '', object = '', rows = '', days = 0, org = '', now = Date.now() } = {}) {
+export function filterHistory(hist, { text = '', object = '', rows = '', days = 0, org = '', slow = false, now = Date.now() } = {}) {
   const t = text.trim().toLowerCase();
   const [lo, hi] = ROW_RANGES[rows] || ROW_RANGES[''];
   return hist.filter((h) => (!t || h.q.toLowerCase().includes(t) || (h.object || '').toLowerCase().includes(t))
     && (!object || (h.object || objectOf(h.q)) === object)
     && (!rows || (typeof h.rows === 'number' && h.rows >= lo && h.rows <= hi))
     && (!days || (h.at && now - h.at <= days * 86400000))
-    && (!org || !h.org || h.org === org));
+    && (!org || !h.org || h.org === org)
+    && (!slow || (h.ms || 0) >= SLOW_MS));
+}
+/** A query slower than this is flagged 🐢 in history. */
+export const SLOW_MS = 3000;
+/** Hint for a query that reads a lot without a filter (likely slow or non-selective as data grows). Pure. */
+export function queryHint(q, rows, ms) {
+  const s = String(q || '');
+  if (/\bCOUNT\(\)/i.test(s)) return '';
+  const noWhere = !/\bWHERE\b/i.test(s); const noLimit = !/\bLIMIT\b/i.test(s);
+  if (noWhere && noLimit && rows > 2000) return `Read ${rows.toLocaleString()} rows with no WHERE or LIMIT. Add a filter on an indexed field (Id, Name, CreatedDate, an External Id) or a LIMIT.`;
+  if (ms >= SLOW_MS) return `Took ${(ms / 1000).toFixed(1)} s. Try 🧭 Plan to see whether Salesforce can use an index for this filter.`;
+  return '';
 }
 
 /** Distinct values of a key, sorted, for filter dropdowns. */

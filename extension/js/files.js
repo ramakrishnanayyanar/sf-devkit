@@ -27,12 +27,12 @@ export async function listFiles(conn, recordIds) {
   for (let i = 0; i < recordIds.length; i += 100) {
     const ids = q(recordIds.slice(i, i + 100));
     const [links, atts] = await Promise.all([
-      conn.query(`SELECT LinkedEntityId, ContentDocument.Title, ContentDocument.FileExtension, ContentDocument.ContentSize, ContentDocument.LatestPublishedVersionId, ContentDocument.CreatedDate FROM ContentDocumentLink WHERE LinkedEntityId IN (${ids})`),
+      conn.query(`SELECT Id, LinkedEntityId, ContentDocumentId, ContentDocument.Title, ContentDocument.FileExtension, ContentDocument.ContentSize, ContentDocument.LatestPublishedVersionId, ContentDocument.CreatedDate FROM ContentDocumentLink WHERE LinkedEntityId IN (${ids})`),
       conn.query(`SELECT Id, ParentId, Name, BodyLength, CreatedDate FROM Attachment WHERE ParentId IN (${ids})`).catch(() => ({ records: [] })),
     ]);
     for (const l of links.records) {
       const d = l.ContentDocument || {};
-      out.push({ kind: 'file', id: d.LatestPublishedVersionId, recordId: l.LinkedEntityId, fileName: d.FileExtension && !String(d.Title).toLowerCase().endsWith(`.${d.FileExtension}`) ? `${d.Title}.${d.FileExtension}` : d.Title, size: d.ContentSize, created: d.CreatedDate });
+      out.push({ kind: 'file', id: d.LatestPublishedVersionId, linkId: l.Id, docId: l.ContentDocumentId, recordId: l.LinkedEntityId, title: d.Title, ext: d.FileExtension, fileName: d.FileExtension && !String(d.Title).toLowerCase().endsWith(`.${d.FileExtension}`) ? `${d.Title}.${d.FileExtension}` : d.Title, size: d.ContentSize, created: d.CreatedDate });
     }
     for (const a of atts.records) out.push({ kind: 'attachment', id: a.Id, recordId: a.ParentId, fileName: a.Name, size: a.BodyLength, created: a.CreatedDate });
   }
@@ -52,4 +52,42 @@ export async function uploadFile(conn, recordId, file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const r = await conn.rest('/sobjects/ContentVersion', { method: 'POST', body: { Title: file.name.replace(/\.[^.]+$/, ''), PathOnClient: file.name, VersionData: b64(bytes), FirstPublishLocationId: recordId } });
   return r.id;
+}
+
+/** Record Ids to delete. unlink: take Files off these records only (the file stays, with its other records);
+ *  otherwise delete the Files themselves (from every record). Attachments are always deleted. */
+export function deleteIds(files, { unlink = true } = {}) {
+  return [...new Set(files.map((f) => (f.kind === 'attachment' ? f.id : unlink ? f.linkId : f.docId)).filter(Boolean))];
+}
+
+/** Deletes records 200 at a time. -> { ok, errors: [message] } */
+export async function deleteFiles(conn, ids) {
+  let ok = 0; const errors = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const r = await conn.deleteRecords(ids.slice(i, i + 200));
+    for (const x of r || []) { if (x.success) ok++; else errors.push((x.errors || []).map((e) => e.message).join('; ') || 'failed'); }
+  }
+  return { ok, errors };
+}
+
+const IMG = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp' };
+const TEXT = /^(txt|csv|log|json|xml|html?|css|js|md|cls|trigger|apex|soql|yaml|yml|properties|sql)$/;
+/** How to preview a file by its name: { type: 'image'|'pdf'|'text'|null, mime } */
+export function previewKind(fileName) {
+  const ext = (String(fileName).match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || '';
+  if (IMG[ext]) return { type: 'image', mime: IMG[ext] };
+  if (ext === 'pdf') return { type: 'pdf', mime: 'application/pdf' };
+  if (TEXT.test(ext)) return { type: 'text', mime: 'text/plain' };
+  return { type: null };
+}
+export const PREVIEW_MAX = 10 * 1024 * 1024;
+
+/** Renames a File (its title, the extension stays) or an Attachment (its name). */
+export async function renameFile(conn, f, name) {
+  const n = String(name || '').trim();
+  if (!n) throw new Error('Type a name.');
+  if (f.kind === 'file') {
+    const title = f.ext && n.toLowerCase().endsWith(`.${f.ext.toLowerCase()}`) ? n.slice(0, -(f.ext.length + 1)) : n;
+    await conn.rest(`/sobjects/ContentDocument/${f.docId}`, { method: 'PATCH', body: { Title: title } });
+  } else await conn.rest(`/sobjects/Attachment/${f.id}`, { method: 'PATCH', body: { Name: n } });
 }

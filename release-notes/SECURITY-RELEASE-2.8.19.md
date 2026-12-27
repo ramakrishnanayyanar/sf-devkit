@@ -1,0 +1,43 @@
+# SF DevKit 2.8.19
+
+- Execute Anonymous: the debug log now comes back with the run itself (Apex SOAP DebuggingHeader, as the Developer Console does), so it no longer depends on a trace flag or on finding the ApexLog in time. Fixes "No debug log found (trace flag may be missing)". The old lookup stays as a fallback.
+- Code Editor: a test class gets a method picker next to 🧪 Run tests ("All N test methods" or one method), so you can run a single test method.
+- Debug Logs: ＋ New trace flag, as Setup's page in one dialog: trace a user, the Automated Process or Platform Integration user, or an Apex class or trigger; start time and length (up to 24 hours); pick a debug level or make a new one with all categories (Database, Workflow, Validation, Callouts, Apex Code, Apex Profiling, Visualforce, System, Wave, Nba, Access). An existing flag for the same one is updated instead of failing. Active flags show class and trigger names.
+- Files & Attachments: 🗑 Delete selected. Files can be removed from the listed records only (the File stays where else it is shared) or deleted completely; Attachments are deleted. Everything goes to the Recycle Bin; production asks for the org name.
+- Files & Attachments: each row has 👁 preview (images, PDFs and text files up to 10 MB, read from the org), ✏️ rename (a File's title, keeping its extension; an Attachment's name) and 🗑 delete.
+- ♻️ Recycle Bin (menu: Org; and a card on Home with the latest deleted records): deleted records (last 15 days) for the objects you list (common ones by default, ＋ All custom objects), filter, select and Restore (200 at a time; production asks for the org name). Objects that fail are skipped with a note.
+- Execute Anonymous: line numbers and Apex colours (as in the Code Editor), ▶ Execute highlighted (runs only the selected lines, like the Developer Console), and a compile error marks its line in red (counted from the full script, also when running a selection).
+- Access Studio › Permission Manager: when a permission set gives no object access it now says so plainly (and points to User & system permissions); the object filter says when nothing matches.
+- Permission Manager › Field access: the objects this permission set gives access to (and any with field permissions) show as chips, and the first one opens by itself.
+- Permission Manager › Record types: every active record type of the objects it gives access to is listed too (not only the ones already set), so you can switch them on right there.
+- Recycle Bin: ⬇ Export the ticked (or all shown) deleted records as CSV; with "All fields", every field of each record, one CSV per object (a zip when there are several), so you keep a copy before the bin is emptied.
+- AI Assistant: "💬 Ask AI anything" for any Salesforce question, not only code and errors; a chat where follow-ups remember the last turns, quick-start prompts (SOQL, trigger, formula, Flow or Apex, best practice, LWC), Ctrl/⌘+Enter to send and 🧹 New chat.
+- Users: 👥 Clone user. Pick a user, type the new person's name, email and username; the new user gets the same profile, role, manager, time zone, locale, language and user licences (Marketing User, Flow User…), and optionally their permission sets and groups, permission set licences, managed package licences, public groups and queues. Can email a set-password link. Anything that can't be copied is listed.
+- Recycle Bin export: All fields is on by default (every field of each record, read by Id).
+- Code Editor, for life after the Developer Console: 🔎 Open resource (Ctrl/⌘+Shift+O) across classes, triggers, LWC, Aura and Visualforce; ＋ New… for Apex class (templates), Apex trigger (pick the object), Visualforce page and component, LWC and Aura; go to definition (Ctrl/⌘+click or F12: a method here, else the Apex class); ☰ Outline; ✨ Format (Shift+Alt+F); ▶ Run selection (Ctrl/⌘+E: anonymous Apex with its debug output, or SOQL into SOQL Query); Ctrl/⌘+G go to line; 👁 Preview for LWC (opens LWC Preview on the bundle); ⌨ Shortcuts with a Developer Console → SF DevKit guide.
+- Home: 🚀 Salesforce release card: the org's release (from its API version), the next one and its usual month, release notes, and the instance's dates on Trust.
+- Code suggestions everywhere in the Code Editor: LWC templates (lightning-* base components, your own c-* components, their attributes, {properties} from the component's JS, SLDS classes), LWC JavaScript (this. members, @salesforce/apex/Class.method with its @AuraEnabled methods, @salesforce/schema/Object.Field), Aura (<aura:…>, <lightning:…>, {!v.attribute}, {!c.action}), Visualforce (<apex:…>, {!$User…} globals) and CSS (properties, SLDS styling hooks). Apex now also suggests your org's classes and their methods (ClassName. for static, a variable of that class for instance members).
+- Code Editor: ⇤ hides the file list for more room (☰ brings it back; remembered).
+- Code Editor: ▶ Run selection shows only on Apex files. 👁 Preview opens LWC Preview with that component already picked (list filtered to it, highlighted, form open).
+- Code Editor: 👁 Preview for Visualforce pages: opens /apex/<Page> in a new tab (asks for a record Id when the page uses a standard controller).
+- Recycle Bin: 🔥 Empty selected (Database.emptyRecycleBin), with an org-name confirm and a warning when the records were not exported first.
+- Execute Anonymous: 📚 snippets (save with a name) and the last 20 runs; blue line numbers for the lines that ran.
+- 🤖 AI fix next to errors in Execute Anonymous, the Code Editor's problems and test failures, and the Test Runner.
+- Debug Logs: 🔴 Live (checks every 5 s), open new logs as they arrive, ❌ errors only; new logs are highlighted.
+- Access Studio › Permission Manager: ⧉ Clone a permission set (user and system permissions, object and field access, Apex, Visualforce, apps, custom permissions…).
+- Files: drag & drop upload anywhere on the page; "Share with all listed records" uploads once and links the same File to every record.
+- Home: certificates expiring in 30 days, and scheduled jobs in error or blocked.
+- Code Editor: ⇄ Other org (side by side with the same file in another logged-in org, and take theirs into the editor); 🔍 Review with the Apex Code Analyzer rules (also after Compile check); blue line numbers and SOQL / DML / time after ▶ Run selection.
+- 🧹 Unused Code (new tool): Apex, Visualforce, LWC and Aura with no references, with notes for tests, schedulers, REST and @AuraEnabled; CSV; 🔦 search for dynamic use.
+- Org Compare: 🚀 Deploy A → B: retrieve the ticked components from Org A and validate or deploy them to Org B, with the test level.
+- Async Apex Jobs: ＋ Schedule Apex (Schedulable classes, cron presets); scheduled jobs in ERROR show in red.
+- Login History: 🗺 By location (city and country, logins, failures, users, IPs).
+- 📧 Template & Callout Tester (new tool): preview an email template for a record without sending it; call a Named Credential and see status, headers and body.
+- Template & Callout Tester: pick the recipient type (Contact, Lead or User) and the related object (any object), then the record: recently viewed when empty, a name search as you type, or a pasted Id.
+- Debug Logs: ⏯ Step through a log line by line (like the Apex Replay Debugger): the code around each executed line, the method it is in, and the variables at that point; ◀ ▶ keys and a slider.
+- Flow Visualizer › Debug › Test cases: 🧪 Make Apex test class from the saved test cases (one method per case, inputs in, outputs asserted, failing cases expect an exception); copy, download or create it in the org.
+- 📸 Org Backup (new tool, Org): snapshot of the chosen metadata types as a zip in one click; compare two snapshots, or one with the org now, file by file with a diff.
+- Security: Execute Anonymous no longer keeps a run in history when the code seems to hold a password, key, token or session id; saving such a snippet asks first; 🧹 Clear history added.
+- Security: Apex limits page read (/01p) refuses redirects, so the org's cookies never follow a redirect elsewhere.
+- Security: new automated checks (tests/security.test.js) fail the build if the permissions or CSP widen, eval appears, a fetch sends cookies without refusing redirects, a message listener skips the sender check, or Salesforce record text goes into HTML unescaped.
+- Permission Manager: saving a field or object permission whose row Salesforce returns with a placeholder Id (000000…) no longer fails with 'not a valid Salesforce ID'; it is created instead.

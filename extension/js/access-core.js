@@ -38,6 +38,9 @@ const SETUP_TYPES = {
   ConnectedApplication: { soql: 'SELECT Id, Name FROM ConnectedApplication', label: 'Connected app' },
 };
 
+/** Salesforce returns placeholder Ids (000000…) for permissions that are not stored records; they can't be updated, only inserted. */
+export const realId = (id) => !!id && !/^0{6}/.test(id);
+
 export function chunk(arr, n) {
   const out = [];
   for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
@@ -132,7 +135,7 @@ export async function loadSnapshots(conn, ids, { categories = ['system', 'object
       const r = await conn.query(`SELECT Id, ParentId, SobjectType, ${OBJ_PERMS.map((p) => p[0]).join(', ')} FROM ObjectPermissions WHERE ParentId IN (${idList(idGroup)})${objFilter}`, { max: 500000 });
       for (const rec of r.records) {
         snaps[rec.ParentId].objects[rec.SobjectType] = Object.fromEntries(OBJ_PERMS.map(([k]) => [k, !!rec[k]]));
-        if (rec.Id) snaps[rec.ParentId].objectIds[rec.SobjectType] = rec.Id;
+        if (realId(rec.Id)) snaps[rec.ParentId].objectIds[rec.SobjectType] = rec.Id;
       }
     }
   }
@@ -144,7 +147,7 @@ export async function loadSnapshots(conn, ids, { categories = ['system', 'object
       });
       for (const rec of r.records) {
         snaps[rec.ParentId].fields[rec.Field] = { read: !!rec.PermissionsRead, edit: !!rec.PermissionsEdit, sobject: rec.SobjectType };
-        if (rec.Id) snaps[rec.ParentId].fieldIds[rec.Field] = rec.Id;
+        if (realId(rec.Id)) snaps[rec.ParentId].fieldIds[rec.Field] = rec.Id;
       }
     }
   }

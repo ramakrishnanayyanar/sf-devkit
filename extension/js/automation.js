@@ -36,6 +36,20 @@ export function planChanges(items, wanted) {
 /** Changes that undo a saved batch (each one back to its old state). */
 export const reverseChanges = (changes) => changes.map((c) => ({ ...c, from: c.to, to: c.from }));
 
+/** Deploy package for changed Apex: classes [{name, body, apiVersion}] and triggers [{name, body, apiVersion, active}]. Pure. */
+export function apexPackage(classes, triggers, apiVersion) {
+  const meta = (tag, v, status) => `<?xml version="1.0" encoding="UTF-8"?>\n<${tag} xmlns="http://soap.sforce.com/2006/04/metadata">\n    <apiVersion>${xe(Number(v || apiVersion).toFixed(1))}</apiVersion>\n    <status>${status}</status>\n</${tag}>\n`;
+  const files = [
+    ...classes.flatMap((c) => [{ name: `classes/${c.name}.cls`, data: c.body }, { name: `classes/${c.name}.cls-meta.xml`, data: meta('ApexClass', c.apiVersion, 'Active') }]),
+    ...triggers.flatMap((t) => [{ name: `triggers/${t.name}.trigger`, data: t.body }, { name: `triggers/${t.name}.trigger-meta.xml`, data: meta('ApexTrigger', t.apiVersion, t.active === false ? 'Inactive' : 'Active') }]),
+  ];
+  const types = {};
+  if (classes.length) types.ApexClass = classes.map((c) => c.name);
+  if (triggers.length) types.ApexTrigger = triggers.map((t) => t.name);
+  files.push({ name: 'package.xml', data: buildPackageXml(types, apiVersion) });
+  return files;
+}
+
 /** Metadata deploy package that sets trigger status. triggers: [{name, body, apiVersion, active}] */
 export function triggerPackage(triggers, apiVersion) {
   const files = triggers.flatMap((t) => [

@@ -56,3 +56,19 @@ export function summarize(rows) {
     delegated: rows.filter((r) => r.delegate).length,
   };
 }
+
+/**
+ * Access changes from audit rows: who gained or lost what (permission sets, groups, profiles, roles, licences,
+ * and permissions inside a permission set or profile). [{date, by, direction: 'gained'|'lost'|'changed', what, text}]. Pure.
+ */
+export function accessChanges(rows) {
+  const ACCESS = /permission ?set|permset|profile|role|license|licence|public group|queue|sharing|manage users|login as|modify all|view all/i;
+  return rows.filter((r) => ACCESS.test(`${r.section} ${r.action} ${r.display}`)).map((r) => {
+    const t = `${r.action} ${r.display}`;
+    const direction = /unassign|removed|revoked|disabled|deactivat|frozen|deleted|from .*true to false/i.test(t) ? 'lost'
+      : /assign|added|granted|enabled|activat|created|from .*false to true|changed profile/i.test(t) ? 'gained' : 'changed';
+    const what = /permission set group/i.test(t) ? 'Permission set group' : /permission ?set|permset/i.test(t) ? 'Permission set' : /profile/i.test(t) ? 'Profile'
+      : /role/i.test(t) ? 'Role' : /licen[cs]e/i.test(t) ? 'License' : /group|queue/i.test(t) ? 'Group / queue' : /sharing/i.test(r.section || t) ? 'Sharing' : 'User';
+    return { date: r.date, by: r.user, direction, what, text: r.display || r.action };
+  });
+}

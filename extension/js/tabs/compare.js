@@ -3,6 +3,7 @@ import { readZip, base64ToBlob, buildPackageXml } from '../zip.js';
 import { downloadXlsx } from '../xlsx.js';
 import { findSessions, SFConnection } from '../sf.js';
 import { diffHtml, diffLines } from '../diff.js';
+import { confirmWrite } from '../guard.js';
 import { buildFlowGraph, diffFlows } from '../flowviz.js';
 
 const norm = (s) => String(s ?? '').replace(/\r/g, '').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').trim();
@@ -19,6 +20,17 @@ const TYPES = {
   Flows: async (c) => map((await c.query("SELECT ApiName, Label, ProcessType, ActiveVersionId FROM FlowDefinitionView WHERE NamespacePrefix = null")).records, (r) => r.ApiName, (r) => `Label: ${r.Label}\nType: ${r.ProcessType}\nActive: ${r.ActiveVersionId ? 'yes' : 'no'}`),
   'Custom objects': async (c) => map((await c.describeGlobal()).sobjects.filter((o) => o.custom), (o) => o.name, () => null),
   'Custom fields': async (c) => map((await c.query('SELECT DeveloperName, TableEnumOrId, NamespacePrefix FROM CustomField WHERE NamespacePrefix = null', { tooling: true })).records, (r) => `${/^[a-zA-Z0-9]{15,18}$/.test(r.TableEnumOrId) ? '(custom obj)' : r.TableEnumOrId}.${r.DeveloperName}__c`, () => null),
+  // Field definitions (type, length, required, picklist values, formula…) from describe: shows fields that differ, not only missing ones.
+  'Custom field details': async (c) => {
+    const g = await c.describeGlobal();
+    const std = new Set((await c.query('SELECT TableEnumOrId FROM CustomField WHERE NamespacePrefix = null', { tooling: true, max: 50000 })).records.map((r) => r.TableEnumOrId).filter((t) => !/^[a-zA-Z0-9]{15,18}$/.test(t)));
+    // shortcut: at most 150 objects are described per org; raise it if orgs need more.
+    const objs = g.sobjects.filter((o) => (o.custom && /__c$/.test(o.name)) || std.has(o.name)).map((o) => o.name).slice(0, 150);
+    const out = new Map(); let k = 0;
+    const next = async () => { while (k < objs.length) { const o = objs[k++]; try { for (const f of (await c.describe(o)).fields) if (f.custom) out.set(`${o}.${f.name}`, fieldText(f)); } catch { /* not describable */ } } };
+    await Promise.all([next(), next(), next(), next(), next()]);
+    return out;
+  },
   'Permission sets': async (c) => map((await c.query('SELECT Name, Label FROM PermissionSet WHERE IsOwnedByProfile = false AND NamespacePrefix = null')).records, (r) => r.Name, (r) => r.Label),
   'Custom labels': async (c) => map((await c.query('SELECT Name, Value FROM ExternalString WHERE NamespacePrefix = null', { tooling: true })).records, (r) => r.Name, (r) => r.Value),
   'Lightning pages': (c) => mdMap(c, 'FlexiPage', 'flexipages'),
@@ -29,11 +41,11 @@ const TYPES = {
 const GROUPS = {
   Code: ['ApexClass', 'ApexTrigger', 'ApexPage', 'ApexComponent', 'LWC files', 'Aura files', 'Static resources'],
   'Pages & config': ['Lightning pages', 'Page layouts', 'Validation rules', 'Flows', 'Custom labels', 'Custom metadata records'],
-  'Schema & access': ['Custom objects', 'Custom fields', 'Permission sets'],
+  'Schema & access': ['Custom objects', 'Custom fields', 'Custom field details', 'Permission sets'],
 };
 const PRESETS = { code: ['ApexClass', 'ApexTrigger', 'ApexPage', 'ApexComponent', 'LWC files', 'Aura files'], config: GROUPS['Pages & config'], all: Object.keys(TYPES) };
 // Metadata API type and member name for a compare row, for package.xml. null = can't be deployed by name.
-const MDTYPE = { ApexClass: 'ApexClass', ApexTrigger: 'ApexTrigger', ApexPage: 'ApexPage', ApexComponent: 'ApexComponent', 'Validation rules': 'ValidationRule', Flows: 'Flow', 'Custom objects': 'CustomObject', 'Custom fields': 'CustomField', 'Permission sets': 'PermissionSet', 'Custom labels': 'CustomLabel', 'Lightning pages': 'FlexiPage', 'Page layouts': 'Layout', 'Custom metadata records': 'CustomMetadata', 'Static resources': 'StaticResource' };
+const MDTYPE = { ApexClass: 'ApexClass', ApexTrigger: 'ApexTrigger', ApexPage: 'ApexPage', ApexComponent: 'ApexComponent', 'Validation rules': 'ValidationRule', Flows: 'Flow', 'Custom objects': 'CustomObject', 'Custom fields': 'CustomField', 'Custom field details': 'CustomField', 'Permission sets': 'PermissionSet', 'Custom labels': 'CustomLabel', 'Lightning pages': 'FlexiPage', 'Page layouts': 'Layout', 'Custom metadata records': 'CustomMetadata', 'Static resources': 'StaticResource' };
 
 /** {MetadataType: [members]} for the selected compare rows. Pure. */
 export function packageMembers(rows) {
@@ -120,7 +132,28 @@ export function flowSummary(changes) {
   return [part('changed', by('changed')), part('added in B', by('added')), part('only in A', by('removed'))].filter(Boolean).join(' · ');
 }
 
+/** What matters about a field, as text for the diff. Pure. */
+export function fieldText(f) {
+  const l = [`Type: ${f.type}${f.calculated ? ' (formula)' : ''}`, `Label: ${f.label}`];
+  if (f.length) l.push(`Length: ${f.length}`);
+  if (f.precision) l.push(`Precision: ${f.precision}, scale: ${f.scale}`);
+  l.push(`Required: ${f.nillable === false && f.createable && !f.defaultedOnCreate ? 'yes' : 'no'}`, `Unique: ${f.unique ? 'yes' : 'no'}`, `External ID: ${f.externalId ? 'yes' : 'no'}`);
+  if (f.referenceTo?.length) l.push(`Related to: ${f.referenceTo.join(', ')}`);
+  if (f.calculatedFormula) l.push(`Formula: ${f.calculatedFormula}`);
+  if (f.defaultValueFormula) l.push(`Default: ${f.defaultValueFormula}`);
+  if (f.inlineHelpText) l.push(`Help: ${f.inlineHelpText}`);
+  if (f.picklistValues?.length) l.push(`Picklist${f.restrictedPicklist ? ' (restricted)' : ''}:`, ...f.picklistValues.map((p) => `  ${p.value}${p.active ? '' : ' (inactive)'}`));
+  return norm(l.join('\n'));
+}
 function map(list, key, body) { const m = new Map(); for (const r of list) m.set(key(r), body(r) == null ? null : norm(body(r))); return m; }
+
+/** How far two orgs have drifted apart: % of compared items not the same. Pure. */
+export function driftScore(rows) {
+  const n = rows.filter((r) => r.status !== 'Error').length;
+  const off = rows.filter((r) => ['Different', 'Only in A', 'Only in B'].includes(r.status)).length;
+  const pct = n ? Math.round((off / n) * 100) : 0;
+  return { pct, off, label: pct === 0 ? 'in sync' : pct < 5 ? 'nearly in sync' : pct < 20 ? 'drifting' : 'far apart' };
+}
 
 export function mount(root, ctx) {
   const { conn } = ctx;
@@ -260,7 +293,8 @@ export function mount(root, ctx) {
     const c = (st, t) => rows.filter((r) => r.status === st && (!t || r.type === t)).length;
     const show = el('show')?.value || 'diff';
     el('cards').innerHTML = [['Same', 'Same', c('Same'), 'ok'], ['Different', 'Different', c('Different'), 'warn'], ['Only in A', 'Only in A', c('Only in A'), 'info'], ['Only in B', 'Only in B', c('Only in B'), 'info'], ['Errors', 'Error', c('Error'), c('Error') ? 'bad' : '']]
-      .map(([l, st, v, k]) => `<button class="card ${k}${show === st ? ' sel' : ''}" data-show="${esc(st)}" title="Show ${esc(l)}"><div class="v">${v}</div><div class="l">${l}</div></button>`).join('');
+      .map(([l, st, v, k]) => `<button class="card ${k}${show === st ? ' sel' : ''}" data-show="${esc(st)}" title="Show ${esc(l)}"><div class="v">${v}</div><div class="l">${l}</div></button>`).join('')
+      + (rows.length ? (() => { const d = driftScore(rows); return `<div class="card ${d.pct >= 20 ? 'bad' : d.pct >= 5 ? 'warn' : 'ok'}" title="Share of compared components that are different or only in one org"><div class="v">${d.pct}%</div><div class="l">drift · ${esc(d.label)}</div></div>`; })() : '');
     const types = [...new Set(rows.map((r) => r.type))];
     const nav = types.map((t) => { const d = rows.filter((r) => r.type === t && r.status !== 'Same').length; return `<button class="pkrow${typeOnly === t ? ' on' : ''}" data-type="${esc(t)}"><span>${esc(t)}</span><span>${d ? `<span class="pkb">${d}</span>` : '<span class="muted">✓</span>'}</span></button>`; }).join('');
     const list = visible();
@@ -285,6 +319,7 @@ export function mount(root, ctx) {
           <span class="muted mini">${sel.size} selected</span>
           <button class="btn sm" data-a="pkg" ${sel.size ? '' : 'disabled'} title="package.xml of the ticked rows">📄 package.xml</button>
           <button class="btn sm" data-a="zip" ${sel.size ? '' : 'disabled'} title="Retrieve the ticked components from Org A as a zip you can deploy to Org B">📦 Retrieve from A</button>
+          <button class="btn sm" data-a="todeploy" ${sel.size ? '' : 'disabled'} title="Retrieve the ticked components from Org A and validate or deploy them straight to Org B">🚀 Deploy A → B</button>
           <button class="btn sm" data-a="csv">⬇ CSV</button><button class="btn sm" data-a="xlsx">⬇ Excel</button>
         </div>
         ${modBar}
@@ -328,6 +363,38 @@ export function mount(root, ctx) {
     if (a === 'xlsx') downloadXlsx(`org_compare_${stamp()}.xlsx`, exportCols, visible(), 'Compare');
     const members = packageMembers([...sel]);
     if (a === 'pkg') download('package.xml', buildPackageXml(members, A().apiVersion), 'text/xml');
+    if (a === 'todeploy') {
+      const target = B(); if (!target) { toast('Pick Org B first', 'info'); return; }
+      const body = modal('🚀 Deploy from Org A to Org B', `<p>${sel.size} component(s) from <b>${esc(A().host)}</b> to <b>${esc(target.host)}</b>.</p>
+        <label>Tests <select class="input" data-n="tl"><option value="NoTestRun">No tests (sandbox / dev only)</option><option value="RunLocalTests" ${target.isProduction ? 'selected' : ''}>Run local tests</option><option value="RunSpecifiedTests">Run specified tests</option></select></label>
+        <label data-n="tbox" hidden>Test classes (comma separated) <input class="input" data-n="tests"></label>
+        <div class="toolbar"><span class="grow"></span><button class="btn" data-n="val">✔ Validate only</button><button class="btn primary" data-n="dep">🚀 Deploy</button></div><div data-n="res"></div>`, { wide: false });
+      const g = (n) => body.querySelector(`[data-n="${n}"]`);
+      g('tl').onchange = () => { g('tbox').hidden = g('tl').value !== 'RunSpecifiedTests'; };
+      const run = async (checkOnly) => {
+        if (!checkOnly && !(await confirmWrite(target, `Deploy ${sel.size} component(s) to ${target.host}? This changes that org.`, { typeName: target.isProduction }))) return;
+        g('val').disabled = g('dep').disabled = true;
+        try {
+          g('res').innerHTML = spinner('Retrieving from Org A…');
+          const r = await A().retrievePackage(members, (m) => { g('res').innerHTML = spinner(`Retrieving… ${esc(m)}`); });
+          const file = new File([base64ToBlob(r.zipBase64)], 'compare.zip', { type: 'application/zip' });
+          const tests = g('tests').value.split(',').map((x) => x.trim()).filter(Boolean);
+          const { id } = await target.deployZip(file, { checkOnly, testLevel: g('tl').value, runTests: tests, rollbackOnError: true, singlePackage: true });
+          let d = {};
+          for (let t = 0; t < 1800; t++) {
+            d = (await target.deployDetail(id)).deployResult || {};
+            g('res').innerHTML = spinner(`${checkOnly ? 'Validating' : 'Deploying'} in Org B: ${esc(d.status || 'Pending')} ${d.numberComponentsDeployed ?? 0}/${d.numberComponentsTotal ?? '?'}`);
+            if (/^(Succeeded|SucceededPartial|Failed|Canceled)$/.test(d.status || '')) break;
+            await new Promise((ok) => setTimeout(ok, 2000));
+          }
+          const fails = [].concat(d.details?.componentFailures || []); const tf = [].concat(d.details?.runTestResult?.failures || []);
+          g('res').innerHTML = `<div class="${/^Succeeded$/.test(d.status) ? 'ok-box' : 'warn-box'}"><b>${esc(d.status || 'Timed out')}</b> ${checkOnly ? '(validation)' : ''}${fails.map((f) => `<div>❌ ${esc(f.componentType)} ${esc(f.fullName)}: ${esc(f.problem)}</div>`).join('')}${tf.map((f) => `<div>🧪 ${esc(f.name)}.${esc(f.methodName)}: ${esc(f.message)}</div>`).join('')}<div class="muted mini">See it in 📋 Deployments of Org B.</div></div>`;
+        } catch (er) { g('res').innerHTML = errorBox(er); }
+        g('val').disabled = g('dep').disabled = false;
+      };
+      g('val').onclick = () => run(true); g('dep').onclick = () => run(false);
+      return;
+    }
     if (a === 'zip') {
       const btn = e.target.closest('button'); btn.disabled = true;
       try {

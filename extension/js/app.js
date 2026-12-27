@@ -1,13 +1,14 @@
 import { findSessions, orgIdForHost, toApiHost, SFConnection } from './sf.js';
 import { $, esc, load, save, spinner, errorBox, toast, modal, mdLite, cellKey } from './util.js';
 import { SETUP_PAGES } from './setup-pages.js';
-import { askClaude, fetchSource, SF_SYSTEM } from './ai.js';
+import { askClaude, fetchSource, SF_SYSTEM, setAiConn } from './ai.js';
 import { loadIndex, getIndex, searchIndex, INDEX_MAX_AGE, TYPE_ICON, TYPE_LABEL } from './mdindex.js';
 import { openArgFor } from './errors.js';
 import { getPolicy, LOCKS } from './policy.js';
 
 const TABS = [
   { id: 'home', label: 'Home', icon: '🏠', load: () => import('./tabs/home.js'), group: 'home', keys: 'dashboard start org health overview' },
+  { id: 'recyclebin', label: 'Recycle Bin', icon: '♻️', load: () => import('./tabs/recyclebin.js'), group: 'org', keys: 'recycle bin deleted records restore undelete trash' },
   { id: 'deployments', label: 'Deployments', icon: '🚀', load: () => import('./tabs/deployments.js'), group: 'release', keys: 'history report' },
   { id: 'deploy', label: 'Validate & Deploy', icon: '✔️', load: () => import('./tabs/deploy.js'), group: 'release', keys: 'zip upload quick deploy check only schedule' },
   { id: 'codeedit', label: 'Code Editor', icon: '✏️', load: () => import('./tabs/codeedit.js'), group: 'build', keys: 'edit apex class trigger lwc aura visualforce save compile test editor code' },
@@ -24,12 +25,16 @@ const TABS = [
   { id: 'soql', label: 'SOQL Query', icon: '🔍', load: () => import('./tabs/soql.js'), group: 'data', keys: 'query tooling' },
   { id: 'apex', label: 'Anonymous Apex', icon: '⚡', load: () => import('./tabs/apex.js'), group: 'build', keys: 'execute' },
   { id: 'logs', label: 'Debug Logs', icon: '📜', load: () => import('./tabs/logs.js'), group: 'debug', keys: 'trace' },
+  { id: 'unused', label: 'Unused Code', icon: '🧹', load: () => import('./tabs/unused.js'), group: 'debug', keys: 'unused dead code cleanup delete classes not referenced dependency' },
   { id: 'codescan', label: 'Apex Code Analyzer', icon: '🔬', load: () => import('./tabs/codescan.js'), group: 'debug', keys: 'pmd lint static analysis soql in loop dml best practice code review quality' },
   { id: 'search', label: 'Org-wide Search', icon: '🔦', load: () => import('./tabs/search.js'), group: 'debug', keys: 'find code text grep' },
   { id: 'whereused', label: 'Where Used', icon: '🔗', load: () => import('./tabs/whereused.js'), group: 'debug', keys: 'dependency references field' },
+  { id: 'tester', label: 'Template & Callout Tester', icon: '📧', load: () => import('./tabs/tester.js'), group: 'build', keys: 'email template preview render merge fields named credential callout http test' },
   { id: 'rest', label: 'REST Explorer', icon: '🌐', load: () => import('./tabs/rest.js'), group: 'build', keys: 'api' },
   { id: 'agentforce', label: 'Agentforce Tester', icon: '🤖', load: () => import('./tabs/agentforce.js'), group: 'build', keys: 'agentforce agent bot topic action prompt template genai einstein copilot test' },
+  { id: 'lwcpreview', label: 'LWC Preview', icon: '🧩', load: () => import('./tabs/lwcpreview.js'), group: 'build', keys: 'lwc preview component test open standalone lightning web component api recordid' },
   { id: 'ai', label: 'AI Assistant', icon: '✨', load: () => import('./tabs/ai.js'), group: 'build', keys: 'claude test class generate explain' },
+  { id: 'aiusage', label: 'Agentforce Usage', icon: '📈', load: () => import('./tabs/aiusage.js'), group: 'build', keys: 'agentforce einstein ai tokens usage daily monthly requests credits budget digital wallet llm' },
   { id: 'schema', label: 'Schema Studio', icon: '🗺', load: () => import('./tabs/schema.js'), group: 'data', keys: 'erd diagram data model relationships field definitions export excel' },
   { id: 'objects', label: 'Object Explorer', icon: '🗂️', load: () => import('./tabs/objects.js'), group: 'data', keys: 'fields describe metadata' },
   { id: 'record', label: 'Record Inspector', icon: '🧾', load: () => import('./tabs/record.js'), group: 'data', keys: 'view edit id' },
@@ -45,6 +50,7 @@ const TABS = [
   { id: 'files', label: 'Files & Attachments', icon: '📎', load: () => import('./tabs/files.js'), group: 'data', keys: 'files attachments download upload contentversion documents zip' },
   { id: 'dataimport', label: 'Data Import', icon: '📥', load: () => import('./tabs/dataimport.js'), group: 'data', keys: 'csv insert update upsert delete load' },
   { id: 'multiload', label: 'Multi-Object Load', icon: '🗂️', load: () => import('./tabs/multiload.js'), group: 'data', keys: 'excel workbook sheets related records parent child load insert accounts contacts reference' },
+  { id: 'backup', label: 'Org Backup', icon: '📸', load: () => import('./tabs/backup.js'), group: 'org', keys: 'backup snapshot metadata zip compare what changed history weekly' },
   { id: 'health', label: 'Org Health', icon: '🩺', load: () => import('./tabs/health.js'), group: 'org', keys: 'health score audit limits security risk admins best practice check' },
   { id: 'orgs', label: 'Org Switcher', icon: '🔀', load: () => import('./tabs/orgs.js'), group: 'org', keys: 'switch org login bookmark sandbox production colour color session' },
   { id: 'users', label: 'Users', icon: '👤', load: () => import('./tabs/users.js'), group: 'sec', keys: 'login as user search' },
@@ -62,6 +68,7 @@ const TABS = [
   { id: 'loginhistory', label: 'Login History', icon: '🔐', load: () => import('./tabs/loginhistory.js'), group: 'org', keys: 'login history logins inactive idle users last login failed ip profile monitoring' },
   { id: 'eventlogs', label: 'Event Log Files', icon: '📒', load: () => import('./tabs/eventlogs.js'), group: 'org', keys: 'event monitoring log files login history api usage csv download' },
   { id: 'apistats', label: 'API Statistics', icon: '📶', load: () => import('./tabs/apistats.js'), group: 'org', keys: 'api calls requests slow errors timing rest soap tooling statistics' },
+  { id: 'apexsize', label: 'Apex Size', icon: '📏', load: () => import('./tabs/apexsize.js'), group: 'debug', keys: 'apex character limit code size unused classes free space 6000000 12000000' },
   { id: 'apexdeps', label: 'Apex Dependencies', icon: '🕸', load: () => import('./tabs/apexdeps.js'), group: 'debug', keys: 'apex class dependency graph callers uses references impact' },
   { id: 'sandbox', label: 'Sandbox Refresh Checklist', icon: '🧰', load: () => import('./tabs/sandbox.js'), group: 'org', keys: 'sandbox refresh invalid email scheduled jobs named credentials post refresh' },
   { id: 'privileged', label: 'Privileged Access', icon: '🔑', load: () => import('./tabs/privileged.js'), group: 'sec', keys: 'modify all data view all admin security least privilege unused permission sets' },
@@ -75,8 +82,12 @@ const POLICY = await getPolicy();
 if (POLICY.disableAI) {
   TABS.splice(TABS.findIndex((t) => t.id === 'ai'), 1);
   document.documentElement.classList.add('no-ai');
-  chrome.permissions.remove({ origins: ['https://api.anthropic.com/*', 'https://api.openai.com/*', 'https://generativelanguage.googleapis.com/*'] }).catch(() => {});
 }
+// Outside AI providers were removed in 2.8.18: drop any API key an older version kept.
+try {
+  chrome.storage.session?.remove?.(['aiKey:claude', 'aiKey:openai', 'aiKey:gemini'])?.catch?.(() => {});
+  chrome.storage.local.remove(['aiKey', 'aiKey:claude', 'aiKey:openai', 'aiKey:gemini', 'aiProvider'])?.catch?.(() => {});
+} catch { /* cleanup only: never stop the app from starting */ }
 
 // Safety net: an error no tool caught shows as a message instead of a button that silently does nothing.
 window.addEventListener('unhandledrejection', (e) => { toast(`Something went wrong: ${e.reason && e.reason.message ? e.reason.message : e.reason}`, 'bad'); });
@@ -118,6 +129,82 @@ $('#themeBtn').addEventListener('click', async () => {
 });
 load('theme', 'auto').then(applyTheme);
 
+// ---------- Menu style: the left menu's surface (wood by default). Colours, logo and the rest stay the same. ----------
+// To add a style later: one entry here and one ":root[data-menu=…]" line in app.css.
+const MENU_STYLES = [
+  { id: 'wood', name: 'Wood', hint: 'Warm oak (default)' },
+  { id: 'walnut', name: 'Walnut', hint: 'Dark wood' },
+  { id: 'bamboo', name: 'Bamboo', hint: 'Light and fresh' },
+  { id: 'marble', name: 'Marble', hint: 'White stone' },
+  { id: 'slate', name: 'Slate', hint: 'Grey stone' },
+  { id: 'leather', name: 'Leather', hint: 'Stitched brown leather' },
+  { id: 'carbon', name: 'Carbon', hint: 'Carbon fibre weave' },
+  { id: 'glass', name: 'Glass', hint: 'Frosted, see-through' },
+  { id: 'metal', name: 'Metal', hint: 'Brushed aluminium' },
+  { id: 'linen', name: 'Linen', hint: 'Soft woven cloth' },
+  { id: 'frosted', name: 'Frosted Rose', hint: 'Tinted glass, soft blur' },
+  { id: 'skeuo', name: 'Skeuo', hint: 'Raised espresso leather' },
+  { id: 'midnight', name: 'Midnight', hint: 'Deep navy night' },
+  { id: 'ocean', name: 'Ocean', hint: 'Calm blue waves' },
+  { id: 'forest', name: 'Forest', hint: 'Deep green leaves' },
+  { id: 'sunset', name: 'Sunset', hint: 'Warm evening sky' },
+  { id: 'aurora', name: 'Aurora', hint: 'Northern lights' },
+  { id: 'graphite', name: 'Graphite', hint: 'Modern dark grey' },
+  { id: 'lavender', name: 'Lavender', hint: 'Soft purple' },
+  { id: 'mint', name: 'Mint', hint: 'Fresh light green' },
+  { id: 'rosegold', name: 'Rose Gold', hint: 'Shiny pink gold' },
+  { id: 'sand', name: 'Sand', hint: 'Desert beige' },
+];
+// "Auto by org": the style follows the org type, so Production never looks like a sandbox.
+// shortcut: fixed mapping; let people pick their own per type if asked.
+const AUTO_STYLE = { prod: 'sunset', sbx: 'ocean', dev: 'forest' };
+let menuChoice = 'wood';
+const applyMenuStyle = (id) => {
+  const real = id === 'auto' ? (AUTO_STYLE[state.conn?.envKind] || 'wood') : id;
+  if (!real || real === 'wood') document.documentElement.removeAttribute('data-menu'); else document.documentElement.setAttribute('data-menu', real);
+};
+load('menuStyle', 'wood').then((id) => { menuChoice = id; applyMenuStyle(id); });
+async function pickStyle() {
+  const cur = await load('menuStyle', 'wood');
+  const body = modal('🎨 Style', `<p class="muted">Pick a style: it changes the menu and tints the whole screen to match. The orange accent and logo stay the same; 🌓 still switches light / dark.</p>
+    <div class="style-top">
+      <label class="style-auto"><input type="checkbox" data-auto ${cur === 'auto' ? 'checked' : ''}> 🏷 Auto by org: <b>Production</b> → Sunset, <b>Sandbox</b> → Ocean, <b>Developer</b> → Forest</label>
+      <button class="btn sm" data-surprise>🎲 Surprise me</button>
+      <span class="grow"></span>
+      <button class="btn sm ghost" data-backup title="Saved queries, favourites, mappings, style… to a file (AI keys are left out)">💾 Back up settings</button>
+      <button class="btn sm ghost" data-restore title="Load a settings file from another computer or browser">📥 Restore</button>
+    </div>
+    <div class="style-grid">${MENU_STYLES.map((s) => `<button class="style-opt${s.id === cur ? ' on' : ''}" data-menustyle="${s.id}">
+      <span class="pv" data-menu-preview="${s.id}"></span><b>${esc(s.name)}</b><br><span class="muted mini">${esc(s.hint)}</span></button>`).join('')}</div>`, { wide: false });
+  // Each preview shows the real surface: the style is switched on for a moment to read its CSS values.
+  body.querySelectorAll('[data-menu-preview]').forEach((pv) => {
+    const html = document.documentElement; const was = html.getAttribute('data-menu');
+    applyMenuStyle(pv.dataset.menuPreview);
+    const cs = getComputedStyle(html);
+    pv.style.background = cs.getPropertyValue('--wood'); pv.style.color = cs.getPropertyValue('--nav-text');
+    pv.innerHTML = '<span class="pv-item">🔍 SOQL</span><span class="pv-item on">🚀 Deploy</span><span class="pv-item">🧪 Tests</span>';
+    if (was) html.setAttribute('data-menu', was); else html.removeAttribute('data-menu');
+  });
+  const pick = async (id) => {
+    menuChoice = id; applyMenuStyle(id); await save('menuStyle', id);
+    body.querySelector('[data-auto]').checked = id === 'auto';
+    body.querySelectorAll('.style-opt').forEach((x) => x.classList.toggle('on', x.dataset.menustyle === id));
+  };
+  body.addEventListener('change', (e) => { if (e.target.matches('[data-auto]')) pick(e.target.checked ? 'auto' : (document.documentElement.getAttribute('data-menu') || 'wood')); });
+  body.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-backup]')) return exportSettings();
+    if (e.target.closest('[data-restore]')) return importSettings();
+    if (e.target.closest('[data-surprise]')) {
+      const now = document.documentElement.getAttribute('data-menu') || 'wood';
+      const others = MENU_STYLES.filter((x) => x.id !== now);
+      const s = others[Math.floor(Math.random() * others.length)];
+      await pick(s.id); toast(`🎲 ${s.name}`, 'info'); return;
+    }
+    const b = e.target.closest('[data-menustyle]'); if (b) pick(b.dataset.menustyle);
+  });
+}
+$('#styleBtn').addEventListener('click', pickStyle);
+
 // ---------- Navigation ----------
 // ws: workspace shown in the menu (all | dev | admin). Only filters the menu; Ctrl+K still finds every tool.
 const navPrefs = { collapsed: [], favs: [], ws: 'all', recent: [], usage: {}, compact: false };
@@ -137,9 +224,10 @@ function drawNav() {
   const match = (t) => !ql || `${t.label} ${t.keys} ${groupLabel(t.group)}`.toLowerCase().includes(ql);
   let html = '';
   const favs = navPrefs.favs.map((id) => TABS.find((t) => t.id === id)).filter((t) => t && match(t));
-  const home = TABS[0];
-  if (!ql) html += `<div class="nav-sec nav-home">${navItem(home)}</div>`;
-  const recent = navPrefs.recent.map((id) => TABS.find((t) => t.id === id)).filter((t) => t && t.id !== 'home' && !navPrefs.favs.includes(t.id)).slice(0, 5);
+  const homeTabs = TABS.filter((t) => t.group === 'home');
+  if (!ql) html += `<div class="nav-sec nav-home">${homeTabs.map((t) => navItem(t)).join('')}</div>`;
+  else if (homeTabs.slice(1).some(match)) html += `<div class="nav-sec nav-home">${homeTabs.slice(1).filter(match).map((t) => navItem(t)).join('')}</div>`;
+  const recent = navPrefs.recent.map((id) => TABS.find((t) => t.id === id)).filter((t) => t && t.group !== 'home' && !navPrefs.favs.includes(t.id)).slice(0, 5);
   if (recent.length && !ql) html += navSection('recent', '🕘', 'Recent', recent.map((t) => navItem(t)), { fixed: true });
   if (favs.length && !ql) html += navSection('fav', '⭐', 'Favourites', favs.map((t) => navItem(t, true)), { fixed: true });
   for (const g of GROUPS) {
@@ -188,6 +276,14 @@ const ctx = {
   get tabs() { return TABS; },
   get navPrefs() { return navPrefs; },
   get recentRecords() { return state.recent || []; },
+  // Recent work for Ctrl+K: code opened, queries run. {icon, label, hint, tab, payload}; kept per org (last 15).
+  async remember(item) {
+    if (!state.conn || !item || !item.label) return;
+    const key = `recentWork:${state.conn.orgId}`;
+    const list = (await load(key, []).catch(() => [])).filter((x) => x.label !== item.label);
+    state.recentWork = [{ ...item, at: Date.now() }, ...list].slice(0, 15);
+    await save(key, state.recentWork).catch(() => {});
+  },
   async go(tabId, payload) {
     if (location.hash.slice(1) !== tabId) history.replaceState(null, '', '#' + tabId);
     await show(tabId);
@@ -235,6 +331,38 @@ function noOrgHtml() {
   </div>`;
 }
 
+// ---------- Org name and colour of your own ("Nissan QA", red for prod) ----------
+async function drawOrgNick(conn) {
+  const box = document.getElementById('orgNick'); if (!box) return;
+  const n = (await load('orgNicks', {}))[conn.orgId];
+  const top = document.querySelector('header.topbar');
+  top.style.boxShadow = n?.color ? `inset 0 -3px 0 ${n.color}` : '';
+  box.innerHTML = n?.name ? `<button class="org-nick" style="--nc:${esc(n.color || '#ea580c')}" title="Your name for this org · click to change">${esc(n.name)}</button>`
+    : '<button class="btn sm ghost" title="Give this org your own name and colour">🏷 Name this org</button>';
+  box.firstElementChild.onclick = () => nameOrg(conn);
+}
+async function nameOrg(conn) {
+  const all = await load('orgNicks', {}); const n = all[conn.orgId] || {};
+  const COLORS = ['#c23934', '#ea580c', '#d4a017', '#2e844a', '#0b5cab', '#7c3aed', '#db2777', '#4b5563'];
+  const body = modal('🏷 Name this org', `<p class="muted">Only on this computer. Shown in the top bar and the org list, with a coloured line under the top bar.</p>
+    <label>Name <input class="input" data-n maxlength="30" placeholder="e.g. Nissan QA" value="${esc(n.name || '')}"></label>
+    <div class="nick-cols">${COLORS.map((c) => `<button class="nick-col${c === n.color ? ' on' : ''}" data-c="${c}" style="background:${c}" title="${c}"></button>`).join('')}</div>
+    <div class="row"><button class="btn primary" data-save>Save</button> ${n.name ? '<button class="btn ghost" data-clear>Remove</button>' : ''}</div>`, { wide: false });
+  let color = n.color || COLORS[1];
+  body.addEventListener('click', async (e) => {
+    const c = e.target.closest('[data-c]');
+    if (c) { color = c.dataset.c; body.querySelectorAll('.nick-col').forEach((x) => x.classList.toggle('on', x === c)); return; }
+    if (e.target.closest('[data-save], [data-clear]')) {
+      const name = body.querySelector('[data-n]').value.trim();
+      if (e.target.closest('[data-clear]') || !name) delete all[conn.orgId]; else all[conn.orgId] = { name, color };
+      await save('orgNicks', all); body.closest('.modal').remove();
+      drawOrgNick(conn);
+      const opt = orgSelect.querySelector(`option[value="${conn.orgId}"]`); const s = state.sessions.find((x) => x.orgId === conn.orgId);
+      if (opt && s) opt.textContent = all[conn.orgId] ? `${all[conn.orgId].name} · ${orgLabel(s)}` : orgLabel(s);
+    }
+  });
+}
+
 const orgLabel = (s) => s.host.replace(/\.my\.salesforce\.com$/, '').replace(/\.salesforce\.com$/, '');
 
 async function detectSessions(preferHost) {
@@ -243,7 +371,7 @@ async function detectSessions(preferHost) {
   if (!state.sessions.length) {
     orgSelect.innerHTML = '<option value="">No logged-in org found</option>';
     orgInfo.innerHTML = '';
-    state.conn = null;
+    state.conn = null; setAiConn(null);
     setEnv(null);
     resetPanes();
     show(state.active);
@@ -258,11 +386,13 @@ async function detectSessions(preferHost) {
     const last = await load('lastOrg', null);
     pick = state.sessions.find((s) => s.orgId === last) || state.sessions[0];
   }
-  orgSelect.innerHTML = state.sessions.map((s) => `<option value="${esc(s.orgId)}" ${s === pick ? 'selected' : ''}>${esc(orgLabel(s))}</option>`).join('');
+  const nicks = await load('orgNicks', {});
+  orgSelect.innerHTML = state.sessions.map((s) => `<option value="${esc(s.orgId)}" ${s === pick ? 'selected' : ''}>${esc(nicks[s.orgId]?.name ? `${nicks[s.orgId].name} · ${orgLabel(s)}` : orgLabel(s))}</option>`).join('');
   await connect(pick);
 }
 
 function setEnv(kind) {
+  if (menuChoice === 'auto') applyMenuStyle('auto');
   document.body.classList.toggle('env-prod', kind === 'prod');
   document.body.classList.toggle('env-sbx', kind === 'sbx');
   document.body.classList.toggle('env-dev', kind === 'dev');
@@ -270,14 +400,21 @@ function setEnv(kind) {
   if (POLICY.readOnlyProduction) $('#prodBanner').textContent = `🔒 PRODUCTION ORG — read-only (${POLICY.lockedByCompany ? 'company policy' : 'your Production lock'}). Reading and check-only validation still work.`;
 }
 
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-limitx]')) { document.getElementById('limitAlert').innerHTML = ''; }
+  if (e.target.closest('[data-limits]')) { e.preventDefault(); ctx.go('limits', {}); }
+});
+
 async function connect(session) {
   resetPanes();
-  state.conn = null;
+  const la = document.getElementById('limitAlert'); if (la) la.innerHTML = '';
+  state.conn = null; setAiConn(null);
   orgInfo.innerHTML = spinner('Connecting…');
   const conn = new SFConnection(session);
   try {
     await conn.init();
     state.conn = conn;
+    setAiConn(conn);
     // BAL-2: metadata index for the palette; refreshed in the background once a day.
     state.mdIdx = null;
     loadIndex(conn.orgId).then((i) => {
@@ -286,15 +423,26 @@ async function connect(session) {
       if (!i || Date.now() - i.at > INDEX_MAX_AGE) getIndex(conn, { refresh: true }).then((x) => { if (state.conn === conn) state.mdIdx = x; }).catch(() => {});
     }).catch(() => {});
     save('lastOrg', session.orgId);
+    state.recentWork = [];
+    load(`recentWork:${session.orgId}`, []).then((l) => { if (state.conn === conn) state.recentWork = l; }).catch(() => {});
     const kind = conn.envKind;
     setEnv(kind);
-    orgInfo.innerHTML = `
+    orgInfo.innerHTML = `<span id="orgNick"></span>
       <span class="env ${kind}">${({ sbx: 'Sandbox', dev: 'Developer', prod: 'Production' })[kind]}</span>
       <span title="${esc(conn.user?.Username || '')}">${esc(conn.user?.Name || '')}</span>
       <span class="muted">· ${esc(conn.org?.Name || session.host)} · API v${esc(conn.apiVersion)}</span>`;
+    drawOrgNick(conn);
     openOrg.href = conn.lightningUrl + '/lightning/page/home';
     document.title = `SF DevKit · ${orgLabel(session)}`;
     conn.describeGlobal().catch(() => {});
+    // Limits nearly used up: strip under the top bar + "!" on the toolbar icon.
+    import('./limitalert.js').then(({ checkLimits, alertHtml }) => checkLimits(conn).then((list) => {
+      if (state.conn !== conn) return;
+      let box = document.getElementById('limitAlert');
+      if (!box) { box = document.createElement('div'); box.id = 'limitAlert'; document.querySelector('header.topbar').after(box); }
+      box.innerHTML = alertHtml(list);
+      if (list.length) { chrome.action?.setBadgeBackgroundColor?.({ color: '#c23934' }); chrome.action?.setBadgeText?.({ text: '!' }); }
+    })).catch(() => {});
   } catch (e) {
     setEnv(null);
     orgInfo.innerHTML = `<span class="err-n">⚠ ${esc(e.message)}</span>`;
@@ -348,6 +496,10 @@ function paletteItems(q) {
   if (/^\/services\//.test(t)) items.push({ icon: '🌐', label: `GET ${t}`, run: () => { ctx.go('rest'); setTimeout(() => { const p = document.querySelector('#pane-rest [data-el="path"]'); if (p) { p.value = t; p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); } }, 50); } });
   const ql = t.toLowerCase();
   // Empty box: the records you looked at last in this org.
+  // Recent work (code, queries) first; typing filters it too.
+  for (const r of (state.recentWork || []).filter((x) => !t || `${x.label} ${x.hint || ''}`.toLowerCase().includes(t.toLowerCase())).slice(0, t ? 5 : 10)) {
+    items.push({ icon: r.icon || '🕘', label: r.label, hint: `Recent · ${r.hint || ''}`, run: () => ctx.go(r.tab, r.payload) });
+  }
   if (!t && state.recent && state.recent.length) {
     for (const r of state.recent) items.push({ icon: '🕘', label: r.Name || r.Id, hint: `Recently viewed ${r.Type || ''}`.trim(), run: () => ctx.go('record', { id: r.Id }) });
   }
@@ -369,6 +521,10 @@ function paletteItems(q) {
   }
   const extra = [
     { icon: '🌓', label: 'Toggle theme (auto / light / dark)', run: () => $('#themeBtn').click() },
+    { icon: '🎲', label: 'Surprise me: random style', run: () => { const o = MENU_STYLES.filter((x) => x.id !== (document.documentElement.getAttribute('data-menu') || 'wood')); const p = o[Math.floor(Math.random() * o.length)]; menuChoice = p.id; applyMenuStyle(p.id); save('menuStyle', p.id); toast(`🎲 ${p.name}`, 'info'); } },
+    { icon: '🎨', label: 'Change menu style (wood, walnut, bamboo, marble, slate, leather, carbon, glass, metal, linen, frosted, skeuo, midnight, ocean, forest, sunset…)', run: () => pickStyle() },
+    { icon: '🔗', label: 'Find endpoints that still point to production (named credentials, remote sites)', hint: 'after a sandbox refresh', run: () => ctx.go('sandbox') },
+    { icon: '📸', label: 'Store screenshot of this screen (1280 × 800, for Chrome / Edge / Firefox)', run: storeShotDialog },
     { icon: '💾', label: 'Export settings (saved queries, favourites, mappings) to a file', run: exportSettings },
     { icon: '📥', label: 'Import settings from a file', run: importSettings },
     { icon: '🗂', label: 'Refresh metadata search index for this org', run: async () => { if (!state.conn) return; toast('Refreshing the metadata index…', 'info'); try { state.mdIdx = await getIndex(state.conn, { refresh: true }); toast(`Indexed ${state.mdIdx.items.length.toLocaleString()} names`, 'ok'); } catch (e) { toast(e.message, 'bad'); } } },
@@ -446,6 +602,25 @@ function importSettings() {
     } catch (e) { toast(e.message, 'bad'); }
   };
   inp.click();
+}
+// 📸 Store screenshot: caption or plain, then the screen is drawn without the dialog.
+function storeShotDialog() {
+  const tab = TABS.find((t) => t.id === state.active) || TABS[0];
+  const body = modal('📸 Store screenshot', `<p class="muted">Draws this screen at 1280 × 800, the size the Chrome, Edge and Firefox stores take. Org names and data on screen are in the picture: use a demo org.</p>
+    <label>Caption (leave empty for a plain screenshot)<input class="input" data-cap value="${esc(`${tab.icon} ${tab.label}: `)}" style="width:100%"></label>
+    <div class="toolbar"><span class="grow"></span><button class="btn primary" data-shot>📸 Save PNG</button></div>`, { wide: false });
+  body.querySelector('[data-shot]').addEventListener('click', async () => {
+    const cap = body.querySelector('[data-cap]').value.trim();
+    body.closest('.modal').remove();
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      const { storeShot } = await import('./storeshot.js');
+      const png = await storeShot(cap.replace(/:\s*$/, '') === `${tab.icon} ${tab.label}` ? '' : cap);
+      const a = document.createElement('a'); a.href = URL.createObjectURL(png); a.download = `sf-devkit_${tab.id}_1280x800.png`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      toast('Screenshot saved (1280 × 800)', 'ok');
+    } catch (e) { toast(e.message, 'bad'); }
+  });
 }
 function closePalette() { pal.hidden = true; }
 function runPal(i) { const it = palItems[i]; closePalette(); if (it) it.run(); }
@@ -603,7 +778,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   const keys = [
     ['Ctrl / ⌘ + K', 'Search tools, records, Setup; paste an Id, SOQL or /services/ path'],
-    ['?', 'This list'],
+    ['?', 'This list, and your own Alt + 1…9 tool shortcuts'],
     ['Esc', 'Close a dialog, menu or the search'],
     ['↑ ↓ then Enter', 'Move through search results and open one'],
     ['Ctrl / ⌘ + Enter', 'Run the query (SOQL) or the code (Anonymous Apex)'],
@@ -612,7 +787,23 @@ document.addEventListener('keydown', (e) => {
     ['On Salesforce pages: Ctrl / ⌘ + Shift + K', 'Search from any Salesforce page'],
     ['On Salesforce pages: Alt + Shift + B', 'Bug report with a screenshot'],
   ];
-  modal('⌨️ Keyboard shortcuts', `<table class="grid"><tbody>${keys.map(([k, v]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>`, { wide: false });
+  load('toolKeys', {}).then((tk) => {
+    const opts = (cur) => `<option value="">—</option>${TABS.map((t) => `<option value="${t.id}" ${t.id === cur ? 'selected' : ''}>${esc(t.icon + ' ' + t.label)}</option>`).join('')}`;
+    const body = modal('⌨️ Keyboard shortcuts', `<table class="grid"><tbody>${keys.map(([k, v]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
+      <h4>Your tool shortcuts</h4><p class="muted mini">Pick a tool for each key. Saved on this computer.</p>
+      <div class="fd-grid">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<label><span><kbd>Alt</kbd> + <kbd>${n}</kbd></span><select class="input" data-tk="${n}">${opts(tk[n])}</select></label>`).join('')}</div>`, { wide: false });
+    body.addEventListener('change', async (ev) => {
+      const k = ev.target.dataset.tk; if (!k) return;
+      const all = await load('toolKeys', {}); if (ev.target.value) all[k] = ev.target.value; else delete all[k];
+      await save('toolKeys', all); toast('Saved', 'ok');
+    });
+  });
+});
+// Alt + 1…9 opens the tool the user picked for that key (not while typing in a field that uses Alt).
+document.addEventListener('keydown', async (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || !/^Digit[1-9]$/.test(e.code)) return;
+  const id = (await load('toolKeys', {}))[e.code.slice(5)];
+  if (id && TABS.some((t) => t.id === id)) { e.preventDefault(); location.hash = id; }
 });
 
 window.addEventListener('scroll', closeIdMenu, true);
@@ -702,23 +893,30 @@ state.active = location.hash.slice(1) || (params.get('record') ? 'record' : 'hom
 detectSessions(params.get('from')).catch((e) => { orgInfo.innerHTML = errorBox(e); });
 
 // ---------- feedback and first-run tour ----------
-const STORE_ID = 'jknfnlpmfigoalnicgdcdbigjmcbajmo';
-const isEdge = /\bEdg\//.test(navigator.userAgent);
-const EDGE_URL = 'https://microsoftedge.microsoft.com/addons/detail/sf-devkit-deployments-/mfnepionepbdkiiepahjllfjenkgnfam';
-const storeUrl = isEdge ? EDGE_URL : `https://chromewebstore.google.com/detail/${STORE_ID}`;
+// Each browser's own store page for reviews; bugs and ideas go to GitHub issues (same place for every browser).
+const UA = navigator.userAgent;
+const BROWSER = /Firefox\//.test(UA) ? 'Firefox' : /\bEdg\//.test(UA) ? 'Edge' : 'Chrome';
+const STORE = {
+  Chrome: { page: 'https://chromewebstore.google.com/detail/jknfnlpmfigoalnicgdcdbigjmcbajmo', reviews: '/reviews' },
+  Edge: { page: 'https://microsoftedge.microsoft.com/addons/detail/sf-devkit-deployments-/mfnepionepbdkiiepahjllfjenkgnfam', reviews: '' },
+  Firefox: { page: 'https://addons.mozilla.org/firefox/addon/sf-devkit-deploy-soql-apextool/', reviews: 'reviews/' },
+}[BROWSER];
+const REPO = 'https://github.com/ramakrishnanayyanar/sf-devkit';
+const rateUrl = STORE.page + STORE.reviews;
+const issueUrl = (kind) => `${REPO}/issues/new?labels=${kind === 'bug' ? 'bug' : 'enhancement'}&title=${encodeURIComponent(kind === 'bug' ? 'Bug: ' : 'Idea: ')}&body=${encodeURIComponent(kind === 'bug' ? `**What I clicked:**\n\n**What happened:**\n\n**What I expected:**\n\n---\n${diagInfo()}` : `**What would save you time:**\n\n---\n${diagInfo()}`)}`;
 function diagInfo() {
   const v = chrome.runtime.getManifest().version;
   const c = state.conn;
-  return `SF DevKit ${v} · ${isEdge ? 'Edge' : 'Chrome'} ${(navigator.userAgent.match(/(?:Edg|Chrome)\/([\d.]+)/) || [])[1] || ''} · ${navigator.platform}`
+  return `SF DevKit ${v} · ${BROWSER} ${(UA.match(BROWSER === 'Firefox' ? /Firefox\/([\d.]+)/ : BROWSER === 'Edge' ? /Edg\/([\d.]+)/ : /Chrome\/([\d.]+)/) || [])[1] || ''} · ${navigator.platform}`
     + (c ? ` · API v${c.apiVersion} · ${c.envKind || ''} org` : ' · no org') + ` · tab: ${state.active || ''}`;
 }
 $('#feedbackBtn').addEventListener('click', () => {
   const body = modal('💬 Feedback', `
     <p>Thank you for using SF DevKit! Your rating and ideas decide what comes next.</p>
     <div class="fb-grid">
-      <a class="fb-card" href="${esc(storeUrl)}${isEdge ? '' : '/reviews'}" target="_blank" rel="noopener"><b>⭐ Rate SF DevKit</b><span>A short review helps other Salesforce people find it.</span></a>
-      <a class="fb-card" href="${esc(storeUrl)}${isEdge ? '' : '/support'}" target="_blank" rel="noopener"><b>🐞 Report a bug</b><span>Say what you clicked and what happened. Paste the details below.</span></a>
-      <a class="fb-card" href="${esc(storeUrl)}${isEdge ? '' : '/support'}" target="_blank" rel="noopener"><b>💡 Suggest a feature</b><span>What would save you time every day?</span></a>
+      <a class="fb-card" href="${esc(rateUrl)}" target="_blank" rel="noopener"><b>⭐ Rate SF DevKit</b><span>A short review on the ${esc(BROWSER === 'Firefox' ? 'Firefox Add-ons' : BROWSER === 'Edge' ? 'Edge Add-ons' : 'Chrome Web Store')} page helps other Salesforce people find it.</span></a>
+      <a class="fb-card" href="${esc(issueUrl('bug'))}" target="_blank" rel="noopener"><b>🐞 Report a bug</b><span>Opens a GitHub issue with the details below already filled in. Say what you clicked and what happened.</span></a>
+      <a class="fb-card" href="${esc(issueUrl('idea'))}" target="_blank" rel="noopener"><b>💡 Suggest a feature</b><span>What would save you time every day? (GitHub issue)</span></a>
     </div>
     <p class="muted">Details to paste in a bug report (no org data, no personal data):</p>
     <div class="toolbar"><code data-el="diag">${esc(diagInfo())}</code><button class="btn sm" data-copydiag>📋 Copy</button></div>`, { wide: false });
@@ -726,10 +924,11 @@ $('#feedbackBtn').addEventListener('click', () => {
 });
 
 const TOUR = [
-  ['👋 Welcome to SF DevKit', 'Developer and admin tools for the Salesforce org you are logged in to. It uses your browser session: no passwords, and nothing leaves your browser except calls to your own org (and, only when you click an AI button, to the AI provider you set up).'],
+  ['👋 Welcome to SF DevKit', 'Developer and admin tools for the Salesforce org you are logged in to. It uses your browser session: no passwords, and nothing leaves your browser except calls to your own org. Even AI questions are answered by your org’s own Agentforce.'],
   ['🗂 Tools are grouped', 'The menu on the left has groups: Build, Debug & Quality, Release, Data & Schema, Security & Access and Org. Click a group name to open or close it, and the ☆ next to a tool to pin it to Favourites.'],
   ['🔎 Find anything fast', 'Press <kbd>Ctrl K</kbd> here to jump to any tool or to an Apex class, trigger, LWC, flow or object by name, or paste a record Id, a SELECT query or a /services/ path.'],
   ['⚡ On every Salesforce page', 'Press <kbd>Ctrl Shift K</kbd> (<kbd>⌘ ⇧ K</kbd> on Mac) on any Salesforce page: search objects, classes, flows and records, switch org on the same page, show field API names, inspect LWCs, or clear the Lightning cache.'],
+  ['🆕 New in 2.8.18', '<b>Styles</b>: 🎨 picks one of 22 looks (or Auto by org: Production, Sandbox and Developer look different) · <b>AI runs only in your org</b> (its own Agentforce, no API keys) with 📈 Agentforce Usage · <b>Agentforce Tester</b>: chat with an agent and run test cases · <b>Flow Visualizer</b>: flow types at a glance and ▶ Debug with inputs like Flow Builder, also for screen flows (path drawn live), with saved test cases · <b>Deploy</b>: risk score and a rollback zip before you deploy · <b>Code</b>: find and replace across Apex · <b>Org Compare</b>: drift score · ⌨️ your own Alt+1…9 tool shortcuts (press ?).'],
   ['🆕 New in 2.8', 'Bug Report: Alt+Shift+B on any Salesforce page gives a screenshot plus org, user, profile, record, page errors and the latest debug log, ready for Jira, Slack or email · Test Data Generator for sandboxes · Page speed check and Walkthrough guides from the Ctrl+Shift+K navigator · Data Import switches to Update when your data has Ids and groups errors by cause.'],
   ['🆕 New in 2.6', 'Data Import: paste from Excel, the object and Id column are found for you, each row gets __Status / __Id / __Action / __Errors, Copy (Excel) back, Retry failed, Undelete, assignment and duplicate rules · Package Builder in 4 columns with Retrieve to a deployable zip · Schema Studio shows only the objects you pick, parent to child · Prompt templates load their inputs like Prompt Builder, with record search · SOQL query tabs, SOSL (FIND) and Format.'],
 ];
@@ -745,11 +944,11 @@ function showTour(step = 0) {
   if (prev) prev.addEventListener('click', () => { body.closest('.modal').remove(); showTour(step - 1); });
 }
 $('#tourBtn').addEventListener('click', () => showTour(0));
-document.querySelectorAll('[data-store-link]').forEach((x) => { x.href = isEdge ? storeUrl : `${storeUrl}/${x.dataset.storeLink}`; });
+document.querySelectorAll('[data-store-link]').forEach((x) => { x.href = x.dataset.storeLink === 'reviews' ? rateUrl : `${REPO}/issues`; });
 load('tourSeen', '').then((seen) => {
-  const v = chrome.runtime.getManifest().version.split('.').slice(0, 2).join('.');
+  const v = chrome.runtime.getManifest().version;
   if (seen === v) return;
   save('tourSeen', v).catch(() => {});
-  setTimeout(() => showTour(seen ? TOUR.length - 1 : 0), 600); // returning users only see "What's new"
+  setTimeout(() => showTour(seen ? TOUR.findIndex((t) => t[0].startsWith('🆕')) : 0), 600); // returning users only see the newest "What's new"
 }).catch(() => {});
 

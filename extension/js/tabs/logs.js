@@ -1,4 +1,6 @@
-import { $, esc, fmtDate, spinner, errorBox, empty, table, download, toast, debounce } from '../util.js';
+import { $, esc, fmtDate, spinner, errorBox, empty, table, download, toast, debounce, modal } from '../util.js';
+import { replaySteps, unitClass } from '../more.js';
+import { ENTITY_TYPES, CATEGORIES, CAT_LABEL, LEVELS, DEFAULT_LEVEL, traceFlagBody } from '../traceflag.js';
 import { renderAnalysis } from '../loganalyzer.js';
 import { userPicker } from '../userpick.js';
 import { confirmWrite } from '../guard.js';
@@ -22,7 +24,7 @@ export function renderLog(el, body, filename, debugOnlyDefault = false, onFlow =
         <button class="btn sm" data-l="dl">⬇ Download</button>
       </div>
       <div data-l="an" ${debugOnlyDefault ? 'hidden' : ''}></div>
-      <pre class="log" data-l="body" ${debugOnlyDefault ? 'hidden' : ''}></pre>
+      <pre class="log" data-l="body" ${debugOnlyDefault ? '' : 'hidden'}></pre>
     </div>`;
   const pre = $('[data-l="body"]', el);
   const v = (k) => $(`[data-l="${k}"]`, el);
@@ -61,7 +63,11 @@ export function mount(root, ctx) {
     <div class="toolbar">
       <label class="chk"><input type="checkbox" data-el="mine" checked> Only my logs</label>
       <button class="btn" data-a="refresh">⟳ Refresh</button>
+      <label class="chk" title="Checks for new logs every 5 seconds while this page is open"><input type="checkbox" data-el="live"> 🔴 Live</label>
+      <label class="chk" title="Open each new log as it arrives"><input type="checkbox" data-el="autoopen"> Open new logs</label>
+      <label class="chk" title="Only logs whose request ended in an error"><input type="checkbox" data-el="errs"> ❌ Errors only</label>
       <button class="btn" data-a="trace">🐞 Enable my debug logs (1 hr)</button>
+      <button class="btn" data-a="newflag" title="Trace a user, the Automated Process or Platform Integration user, or an Apex class or trigger, with the debug level you choose">＋ New trace flag</button>
       <span class="grow"></span>
       <button class="btn danger" data-a="delmine">🗑 Delete my logs</button>
     </div>
@@ -79,7 +85,7 @@ export function mount(root, ctx) {
   const mine = $('[data-el="mine"]', root);
   const flagsEl = $('[data-el="flags"]', root);
   const tracePick = userPicker($('[data-el="tu"]', root), $('#traceUsers', root), conn, { activeOnly: true });
-  let recs = [];
+  let recs = []; let fresh = []; let liveT = 0;
 
   // Active trace flags (who is being logged now), with a Stop button.
   async function loadFlags() {
@@ -89,6 +95,10 @@ export function mount(root, ctx) {
       const userIds = flags.map((f) => f.TracedEntityId).filter((id) => /^005/.test(id));
       const names = {};
       if (userIds.length) (await conn.query(`SELECT Id, Name FROM User WHERE Id IN (${userIds.map((id) => `'${id.replace(/\W/g, '')}'`).join(',')})`)).records.forEach((u) => { names[u.Id] = u.Name; });
+      for (const [pre, obj] of [['01p', 'ApexClass'], ['01q', 'ApexTrigger']]) {
+        const ids = flags.map((f) => f.TracedEntityId).filter((id) => id.startsWith(pre));
+        if (ids.length) (await conn.query(`SELECT Id, Name FROM ${obj} WHERE Id IN (${ids.map((id) => `'${id.replace(/\W/g, '')}'`).join(',')})`)).records.forEach((r) => { names[r.Id] = `${r.Name} (${obj === 'ApexClass' ? 'class' : 'trigger'})`; });
+      }
       flagsEl.innerHTML = `<details open><summary>🟢 Debug logs being recorded now (${flags.length})</summary>${table([
         { key: 'w', label: 'For', render: (f) => esc(names[f.TracedEntityId] || f.TracedEntityId) + (f.TracedEntityId === conn.user?.Id ? ' <span class="badge muted">you</span>' : '') },
         { key: 'LogType', label: 'Type' },
@@ -99,10 +109,14 @@ export function mount(root, ctx) {
   }
 
   async function refresh() {
-    list.innerHTML = spinner('Loading logs…');
+    if (!recs.length) list.innerHTML = spinner('Loading logs…');
     try {
-      const where = mine.checked && conn.user ? `WHERE LogUserId = '${conn.user.Id}'` : '';
+      const conds = [mine.checked && conn.user ? `LogUserId = '${conn.user.Id}'` : '', $('[data-el="errs"]', root).checked ? "Status != 'Success'" : ''].filter(Boolean);
+      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+      const before = new Set(recs.map((r) => r.Id));
       recs = (await conn.query(`SELECT Id, LogUser.Name, Operation, Request, Status, LogLength, StartTime, DurationMilliseconds FROM ApexLog ${where} ORDER BY StartTime DESC LIMIT 100`, { tooling: true })).records;
+      fresh = before.size ? recs.filter((r) => !before.has(r.Id)).map((r) => r.Id) : [];
+      if (fresh.length && $('[data-el="autoopen"]', root).checked) open(fresh[0]);
       if (!recs.length) { list.innerHTML = empty('No logs. Click "Enable my debug logs", then do something in Salesforce.'); return; }
       list.innerHTML = table([
         { key: 'StartTime', label: 'Time', render: (r) => esc(fmtDate(r.StartTime)) },
@@ -111,17 +125,63 @@ export function mount(root, ctx) {
         { key: 'Status', label: 'Status', render: (r) => r.Status === 'Success' ? esc(r.Status) : `<span class="err-n">${esc(r.Status)}</span>` },
         { key: 'DurationMilliseconds', label: 'ms' },
         { key: 'LogLength', label: 'Size', render: (r) => `${Math.round((r.LogLength || 0) / 1024)} KB` },
-      ], recs, { rowAttrs: (r) => `class="clickable" data-log="${esc(r.Id)}"` });
+      ], recs, { rowAttrs: (r) => `class="clickable${fresh.includes(r.Id) ? ' row-new' : ''}" data-log="${esc(r.Id)}"${fresh.includes(r.Id) ? ' style="background:rgba(46,160,67,.12)"' : ''}` });
     } catch (e) { list.innerHTML = errorBox(e); }
   }
+
+  // 🔴 Live: refresh every 5 s while the box is ticked and this page is shown.
+  const tick = () => { clearTimeout(liveT); if (!$('[data-el="live"]', root).checked) return; liveT = setTimeout(async () => { if (root.isConnected && !document.hidden && root.offsetParent) await refresh(); tick(); }, 5000); };
+  root.addEventListener('change', (e) => {
+    if (e.target.dataset.el === 'live') { if (e.target.checked) { refresh(); tick(); } else clearTimeout(liveT); }
+    if (e.target.dataset.el === 'errs') refresh();
+  });
 
   async function open(id) {
     view.innerHTML = spinner('Loading log…');
     try {
       const body = await conn.logBody(id);
       renderLog(view, body, `${id}.log`, false, (flow) => ctx.go('flowviz', { log: body, flow }));
+      view.insertAdjacentHTML('afterbegin', '<div class="toolbar"><button class="btn sm primary" data-a="replay" title="Walk through the code line by line, with the variables at each step (like the Apex Replay Debugger)">⏯ Step through</button></div>');
+      view.lastBody = body;
       view.scrollIntoView({ behavior: 'smooth' });
     } catch (e) { view.innerHTML = errorBox(e); }
+  }
+
+  // ⏯ Step through a log: each executed line with its code and the variables at that point.
+  async function replay(body) {
+    const steps = replaySteps(body);
+    if (!steps.length) { toast('No steps in this log. Set Apex Code to FINER or FINEST (＋ New trace flag) and run again.', 'info'); return; }
+    const bodies = new Map();
+    const src = async (cls) => {
+      if (!cls) return null;
+      if (!bodies.has(cls)) bodies.set(cls, conn.query(`SELECT Body FROM ApexClass WHERE Name = '${cls.replace(/\W/g, '')}' LIMIT 1`).then((r) => (r.records[0]?.Body || '').split('\n')).catch(() => null));
+      return bodies.get(cls);
+    };
+    const box = modal(`⏯ Step through (${steps.length} steps)`, `<div class="toolbar"><button class="btn sm" data-r="first">⏮</button><button class="btn sm" data-r="prev">◀ Back</button><button class="btn sm primary" data-r="next">Next ▶</button><button class="btn sm" data-r="last">⏭</button>
+      <input type="range" min="0" max="${steps.length - 1}" value="0" data-r="pos" style="flex:1"><span class="muted mini" data-r="n"></span></div>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px"><div><div class="muted mini" data-r="unit"></div><pre class="log" data-r="code" style="min-height:260px;max-height:55vh;overflow:auto"></pre></div>
+      <div><b>Variables</b><div data-r="vars" style="max-height:55vh;overflow:auto"></div></div></div>`);
+    let i = 0;
+    const show = async () => {
+      const st = steps[i];
+      box.querySelector('[data-r="n"]').textContent = `Step ${i + 1} of ${steps.length} · line ${st.line}`;
+      box.querySelector('[data-r="pos"]').value = i;
+      box.querySelector('[data-r="unit"]').textContent = `${st.unit}${st.event !== 'STATEMENT_EXECUTE' ? ` · ${st.event} ${st.detail.slice(0, 160)}` : ''}`;
+      const lines = await src(unitClass(st.unit));
+      box.querySelector('[data-r="code"]').innerHTML = lines
+        ? lines.map((l, k) => (k + 1 >= st.line - 6 && k + 1 <= st.line + 6 ? `<span${k + 1 === st.line ? ' style="background:rgba(11,92,171,.18);display:block;font-weight:600"' : ''}>${String(k + 1).padStart(4)}  ${esc(l)}</span>` : '')).filter(Boolean).join('\n')
+        : `<span class="muted">Line ${st.line} of ${esc(st.unit)}${/anonymous/.test(st.unit) ? ' (your anonymous code)' : ' (trigger or managed code: source not shown)'}</span>`;
+      const v = Object.entries(st.vars || {});
+      box.querySelector('[data-r="vars"]').innerHTML = v.length ? `<table class="grid mini"><tbody>${v.map(([k, x]) => `<tr><td><b>${esc(k)}</b></td><td><code>${esc(String(x).slice(0, 300))}</code></td></tr>`).join('')}</tbody></table>` : '<span class="muted mini">No variables yet (needs Apex Code at FINEST).</span>';
+    };
+    box.addEventListener('click', (e) => {
+      const r = e.target.closest('[data-r]')?.dataset.r;
+      if (r === 'next') i = Math.min(i + 1, steps.length - 1); else if (r === 'prev') i = Math.max(i - 1, 0); else if (r === 'first') i = 0; else if (r === 'last') i = steps.length - 1; else return;
+      show();
+    });
+    box.querySelector('[data-r="pos"]').addEventListener('input', (e) => { i = +e.target.value; show(); });
+    box.tabIndex = -1; box.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') { i = Math.min(i + 1, steps.length - 1); show(); } if (e.key === 'ArrowLeft') { i = Math.max(i - 1, 0); show(); } });
+    show(); box.focus();
   }
 
   async function deleteMine() {
@@ -138,10 +198,96 @@ export function mount(root, ctx) {
     refresh();
   }
 
+  // ＋ New trace flag: the same choices as Setup > Debug Logs > New, in one dialog.
+  async function newFlag() {
+    const pad = (n) => String(n).padStart(2, '0');
+    const d = new Date(); const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const body = modal('New trace flag', `
+      <div class="form-grid">
+        <label>Traced entity type <select class="input" data-n="type">${Object.entries(ENTITY_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label data-n="namebox">Traced entity name <input class="input" data-n="name" list="tfNames" autocomplete="off" placeholder="Type a user's name…"><datalist id="tfNames"></datalist></label>
+        <label>Start <input class="input" type="datetime-local" data-n="start" value="${local}"></label>
+        <label>For <select class="input" data-n="min"><option value="30">30 min</option><option value="60" selected>1 hour</option><option value="240">4 hours</option><option value="720">12 hours</option><option value="1440">24 hours (most allowed)</option></select></label>
+        <label>Debug level <select class="input" data-n="level"><option value="">Loading…</option></select></label>
+      </div>
+      <div data-n="newlevel" hidden class="card">
+        <div class="toolbar"><label>New debug level name <input class="input" data-n="lvname" value="SF_DevKit_Custom" placeholder="Letters, numbers, underscores"></label>
+          <button class="btn sm" data-n="lvreset" title="Developer Console's levels">↺ Reset</button></div>
+        <div class="form-grid">${CATEGORIES.map((c) => `<label>${CAT_LABEL[c] || c} <select class="input" data-cat="${c}">${LEVELS.map((l) => `<option${l === DEFAULT_LEVEL[c] ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`).join('')}</div>
+      </div>
+      <p class="muted mini" data-n="hint">Class and trigger flags only change the detail while that code runs; logs are still recorded only for users who are being traced.</p>
+      <div class="toolbar"><span class="grow"></span><button class="btn primary" data-n="save">💾 Save</button></div>`, { wide: false });
+    const q = (n) => $(`[data-n="${n}"]`, body);
+    const levelSel = q('level');
+    try {
+      const lv = (await conn.query('SELECT Id, DeveloperName, ApexCode, Database, Workflow FROM DebugLevel ORDER BY DeveloperName', { tooling: true })).records;
+      levelSel.innerHTML = lv.map((l) => `<option value="${esc(l.Id)}"${l.DeveloperName === 'SF_DevKit' ? ' selected' : ''}>${esc(l.DeveloperName)} (Apex ${esc(l.ApexCode)}, DB ${esc(l.Database)}, Workflow ${esc(l.Workflow)})</option>`).join('') + '<option value="new">＋ New debug level…</option>';
+      if (!lv.length) levelSel.value = 'new';
+    } catch (e) { levelSel.innerHTML = '<option value="new">＋ New debug level…</option>'; }
+    q('lvreset').onclick = () => body.querySelectorAll('[data-cat]').forEach((x) => { x.value = DEFAULT_LEVEL[x.dataset.cat]; });
+    levelSel.onchange = () => { q('newlevel').hidden = levelSel.value !== 'new'; };
+    levelSel.onchange();
+    const users = userPicker(q('name'), $('#tfNames', body), conn, { activeOnly: true });
+    let code = {};
+    const onType = async () => {
+      const t = q('type').value;
+      q('namebox').hidden = t === 'auto' || t === 'integ';
+      q('hint').hidden = !(t === 'cls' || t === 'trg');
+      q('name').value = '';
+      q('name').placeholder = t === 'user' ? "Type a user's name…" : `Type the ${t === 'cls' ? 'class' : 'trigger'} name…`;
+      if (t === 'cls' || t === 'trg') {
+        const obj = t === 'cls' ? 'ApexClass' : 'ApexTrigger';
+        const r = await conn.query(`SELECT Id, Name FROM ${obj} WHERE NamespacePrefix = null ORDER BY Name`, { max: 5000 }).catch(() => ({ records: [] }));
+        code = Object.fromEntries(r.records.map((x) => [x.Name, x.Id]));
+        $('#tfNames', body).innerHTML = r.records.map((x) => `<option value="${esc(x.Name)}">`).join('');
+      }
+    };
+    q('type').onchange = onType;
+    q('save').onclick = async () => {
+      const t = q('type').value; const btn = q('save');
+      try {
+        let entityId;
+        if (t === 'user') entityId = users.get()?.Id;
+        else if (t === 'cls' || t === 'trg') entityId = code[q('name').value.trim()];
+        else {
+          const ut = t === 'auto' ? 'AutomatedProcess' : 'CloudIntegrationUser';
+          entityId = (await conn.query(`SELECT Id FROM User WHERE UserType = '${ut}' LIMIT 1`)).records[0]?.Id;
+          if (!entityId) throw new Error(`This org has no ${ENTITY_TYPES[t]} user.`);
+        }
+        if (!entityId) throw new Error(t === 'user' ? 'Pick a user from the list.' : 'Pick a name from the list.');
+        if (t !== 'cls' && t !== 'trg' && entityId !== conn.user?.Id && !(await confirmWrite(conn, `Record debug logs for ${ENTITY_TYPES[t]}${t === 'user' ? ` ${users.get().Name}` : ''}? Logs can show the data that runs through.`))) return;
+        btn.disabled = true;
+        let levelId = levelSel.value;
+        if (levelId === 'new') {
+          const name = q('lvname').value.trim();
+          if (!/^[A-Za-z]\w{0,79}$/.test(name) || /__/.test(name) || /_$/.test(name)) throw new Error('Debug level name: letters, numbers and single underscores, starting with a letter and not ending with _.');
+          const lvBody = { DeveloperName: name, MasterLabel: name };
+          body.querySelectorAll('[data-cat]').forEach((s) => { lvBody[s.dataset.cat] = s.value; });
+          levelId = (await conn.tooling('/sobjects/DebugLevel/', { method: 'POST', body: lvBody }).catch((err) => {
+            if (!/DataAccess|Nba|Wave/i.test(err.message)) throw err;
+            // An older org without these rows: save the rest.
+            const { DataAccess, Nba, Wave, ...rest } = lvBody; // eslint-disable-line no-unused-vars
+            return conn.tooling('/sobjects/DebugLevel/', { method: 'POST', body: rest });
+          })).id;
+        }
+        const rec = traceFlagBody({ type: t, entityId, start: q('start').value, minutes: q('min').value, levelId, selfId: conn.user?.Id });
+        // Salesforce allows one flag per entity and log type: update it instead of failing on the overlap.
+        const old = (await conn.query(`SELECT Id FROM TraceFlag WHERE TracedEntityId = '${entityId}' AND LogType = '${rec.LogType}'`, { tooling: true })).records[0];
+        if (old) await conn.tooling(`/sobjects/TraceFlag/${old.Id}`, { method: 'PATCH', body: { StartDate: rec.StartDate, ExpirationDate: rec.ExpirationDate, DebugLevelId: rec.DebugLevelId } });
+        else await conn.tooling('/sobjects/TraceFlag/', { method: 'POST', body: rec });
+        body.closest('.modal').remove();
+        toast(`Trace flag ${old ? 'updated' : 'saved'}, until ${new Date(rec.ExpirationDate).toLocaleString()}`, 'ok');
+        loadFlags();
+      } catch (err) { toast(err.message, 'bad'); } finally { btn.disabled = false; }
+    };
+  }
+
   root.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-a]');
     if (a) {
       if (a.dataset.a === 'refresh') refresh();
+      if (a.dataset.a === 'newflag') newFlag().catch((err) => toast(err.message, 'bad'));
+      if (a.dataset.a === 'replay' && view.lastBody) replay(view.lastBody);
       if (a.dataset.a === 'delmine') deleteMine().catch((err) => toast(err.message, 'bad'));
       if (a.dataset.a === 'trace') {
         try { const r = await conn.ensureTraceFlag(60); toast(`Debug logs on until ${r.expires.toLocaleTimeString()}`, 'ok'); loadFlags(); } catch (err) { toast(err.message, 'bad'); }

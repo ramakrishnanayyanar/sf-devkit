@@ -1,6 +1,6 @@
-import { $, esc, spinner, errorBox, empty, table, toast, fmtDate, debounce } from '../util.js';
+import { $, esc, spinner, errorBox, empty, table, toast, fmtDate, debounce, mdLite, load, save, download, toCSV, stamp } from '../util.js';
 import { confirmWrite } from '../guard.js';
-import { AI_TYPES, inventory, runPromptTemplate, promptTemplate, listActions, describeAction, actionValue, runAction } from '../agentforce.js';
+import { AI_TYPES, inventory, runPromptTemplate, promptTemplate, listActions, describeAction, actionValue, runAction, listAgents, askAgent, parseTests, checkAnswer, recordInput } from '../agentforce.js';
 
 export function mount(root, ctx) {
   const { conn } = ctx;
@@ -9,9 +9,25 @@ export function mount(root, ctx) {
   let current = null; // {action, desc}
 
   root.innerHTML = `
-    <div class="pane-head"><h2>🤖 Agentforce Tester</h2><p class="sub">See your agents, topics, actions and prompt templates in one place, run a prompt template with test inputs, and test the Flow / Apex actions your agents call, without opening Agent Builder.</p></div>
-    <div class="subtabs"><button class="subtab sel" data-sub="inv">📋 Inventory</button><button class="subtab" data-sub="pt">💬 Prompt templates</button><button class="subtab" data-sub="act">⚙️ Actions</button></div>
-    <section data-pane="inv"><div class="toolbar"><button class="btn" data-a="inv">⟳ Load</button><span class="grow"></span><a class="btn sm" target="_blank" rel="noopener" href="${esc(conn.lightningUrl || '')}/lightning/setup/EinsteinCopilot/home">↗ Agent Builder</a></div><div data-el="inv">${empty('Click Load.')}</div></section>
+    <div class="pane-head"><h2>🤖 Agentforce Tester</h2><p class="sub">Chat with your agents, run a list of test questions with expected answers, see agents, topics, actions and prompt templates, run a prompt template with test inputs, and test the Flow / Apex actions your agents call, without opening Agent Builder.</p></div>
+    <div class="subtabs"><button class="subtab sel" data-sub="chat">💬 Chat</button><button class="subtab" data-sub="tests">🧪 Test cases</button><button class="subtab" data-sub="inv">📋 Inventory</button><button class="subtab" data-sub="pt">💬 Prompt templates</button><button class="subtab" data-sub="act">⚙️ Actions</button></div>
+    <section data-pane="chat">
+      <div class="toolbar"><label>Agent <select class="input" data-el="agent"><option>Loading agents…</option></select></label>
+        <button class="btn sm" data-a="newchat" title="Start a fresh conversation (new session)">🆕 New conversation</button><span class="grow"></span>
+        <button class="btn sm" data-a="totest" title="Add your questions in this chat to the Test cases">🧪 Save as test cases</button>
+        <button class="btn sm" data-a="transcript">⬇ Transcript</button></div>
+      <div class="af-chat" data-el="log"></div>
+      <div class="af-send"><textarea class="input" rows="2" data-el="msg" placeholder="Message the agent… (Enter to send, Shift+Enter for a new line)"></textarea><button class="btn primary" data-a="send">Send ➤</button></div>
+      <div class="note">Runs the real agent in this org${conn.isProduction ? ' (PRODUCTION)' : ''} as you: its actions can change real records. Each message uses the org's Einstein requests. Needs the agent to be active (Spring '25 or later).</div>
+    </section>
+    <section data-pane="tests" hidden>
+      <p class="muted">One test per line: <code>question | must contain ; !must not contain</code>. Each test starts a fresh conversation unless you tick the box. Checks ignore upper / lower case. Saved per org and agent on this computer.</p>
+      <textarea class="input code" rows="7" data-el="tests" placeholder="# Examples&#10;Hi | help&#10;What is the status of case 00001001? | case ; !error&#10;Cancel my order | !I can't"></textarea>
+      <div class="toolbar"><label class="chk"><input type="checkbox" data-el="oneSession"> One conversation for all (each test sees the earlier answers)</label><span class="grow"></span>
+        <button class="btn sm" data-a="tcsv">⬇ CSV</button><button class="btn primary" data-a="runtests">▶ Run all tests</button></div>
+      <div data-el="tout"></div>
+    </section>
+    <section data-pane="inv" hidden><div class="toolbar"><button class="btn" data-a="inv">⟳ Load</button><span class="grow"></span><a class="btn sm" target="_blank" rel="noopener" href="${esc(conn.lightningUrl || '')}/lightning/setup/EinsteinCopilot/home">↗ Agent Builder</a></div><div data-el="inv">${empty('Click Load.')}</div></section>
     <section data-pane="pt" hidden>
       <div class="form-grid"><label>Prompt template <input class="input" list="af-pt" data-el="ptName" placeholder="API name"><datalist id="af-pt"></datalist></label></div>
       <div class="toolbar"><button class="btn sm" data-a="loadIn">⟳ Reload template</button></div>
@@ -138,16 +154,48 @@ export function mount(root, ctx) {
       const desc = await describeAction(conn, a);
       current = { a, desc };
       el('aform').innerHTML = `<div class="card"><b>${a.kind === 'flow' ? '🌊 Flow' : '⚡ Apex'}: ${esc(desc.label || a.label)}</b>${desc.description ? `<div class="muted">${esc(desc.description)}</div>` : ''}
-        ${desc.inputs.length ? desc.inputs.map((p) => `<label class="mini">${esc(p.label || p.name)} <span class="muted">${esc(p.name)} · ${esc(p.type)}${p.required ? ' · required' : ''}</span><input class="input" data-in="${esc(p.name)}" placeholder="${esc(p.description || '')}"></label>`).join('') : '<div class="muted">No inputs.</div>'}
+        ${desc.inputs.length ? `<div class="fd-grid" style="margin-top:10px">${desc.inputs.map((p, i) => {
+    const obj = sobjOf(p);
+    return `<label title="${esc(p.description || '')}"><span><b>${esc(p.label || p.name)}</b>${p.required ? ' <span style="color:var(--bad)">*</span>' : ''} <span class="muted mini">${esc(obj || String(p.type || '').toLowerCase())}${p.maxOccurs > 1 ? ' · list' : ''}${p.label && p.label !== p.name ? ` · ${esc(p.name)}` : ''}</span></span>
+      ${String(p.type).toUpperCase() === 'BOOLEAN' ? `<select class="input" data-in="${esc(p.name)}"><option value="">(not set)</option><option>true</option><option>false</option></select>`
+    : obj ? `<input class="input" data-in="${esc(p.name)}" list="aa-r${i}" data-obj="${esc(obj)}" placeholder="Search ${esc(obj)} or paste an Id" autocomplete="off"><datalist id="aa-r${i}"></datalist>`
+      : `<input class="input" data-in="${esc(p.name)}" placeholder="${esc(p.description || '')}">`}</label>`;
+  }).join('')}</div>` : '<div class="muted">No inputs.</div>'}
         <div class="toolbar"><span class="grow"></span><button class="btn primary" data-a="runAct">▶ Run action</button></div>
         <div class="note">⚠️ This runs the real action in this org${conn.isProduction ? ' (PRODUCTION)' : ''}. If it creates or changes records, those changes are real.</div>
         <div data-el="aout"></div></div>`;
+      el('aform').querySelectorAll('[data-obj]').forEach((inp) => {
+        const fill = () => recPick(inp.dataset.obj, inp.value.trim()).then((opts) => { inp.list.innerHTML = opts; });
+        fill(); inp.addEventListener('input', debounce(fill, 300));
+      });
     } catch (e) { el('aform').innerHTML = errorBox(e); }
+  }
+  // The object of an SObject input ("SOBJECT" with sobjectType, or a type like "SOBJECT_Case").
+  const sobjOf = (p) => (String(p.type || '').toUpperCase().startsWith('SOBJECT') ? (p.sobjectType || String(p.type).split(/[_:]/).slice(1).join('_') || 'SObject') : '');
+  const nameFields = {};
+  async function recPick(obj, q) {
+    try {
+      if (!/^\w+$/.test(obj)) return '';
+      if (!nameFields[obj]) nameFields[obj] = ((await conn.describe(obj)).fields.find((f) => f.nameField) || { name: 'Id' }).name;
+      const nf = nameFields[obj]; const lit = q.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const r = await conn.query(`SELECT Id${nf !== 'Id' ? `, ${nf}` : ''} FROM ${obj}${q && nf !== 'Id' && !/^[a-zA-Z0-9]{15,18}$/.test(q) ? ` WHERE ${nf} LIKE '%${lit}%'` : ''} ORDER BY LastModifiedDate DESC LIMIT 20`);
+      return r.records.map((x) => `<option value="${esc(x.Id)}">${esc(x[nf] || x.Id)}</option>`).join('');
+    } catch { return ''; }
   }
   async function runCurrent() {
     const { a, desc } = current;
     const inputs = {};
-    for (const p of desc.inputs) { const v = actionValue(root.querySelector(`[data-in="${CSS.escape(p.name)}"]`).value, p); if (v !== undefined) inputs[p.name] = v; }
+    for (const p of desc.inputs) {
+      const raw = root.querySelector(`[data-in="${CSS.escape(p.name)}"]`).value.trim();
+      const obj = sobjOf(p);
+      if (obj && raw) {
+        // An SObject input takes the record itself: read it, so the action sees its fields as in Agent Builder.
+        if (!/^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(raw)) { toast(`${p.label || p.name}: choose a ${obj} record from the list or paste its Id`, 'info'); return; }
+        try { inputs[p.name] = recordInput(await conn.rest(`/sobjects/${obj}/${raw}`), obj); } catch (e) { toast(`${p.label || p.name}: ${e.message}`, 'bad'); return; }
+        continue;
+      }
+      const v = actionValue(raw, p); if (v !== undefined) inputs[p.name] = v;
+    }
     const miss = desc.inputs.filter((p) => p.required && inputs[p.name] === undefined).map((p) => p.label || p.name);
     if (miss.length) { toast(`Fill in: ${miss.join(', ')}`, 'info'); return; }
     if (conn.isProduction && !(await confirmWrite(conn, 'Run this action in PRODUCTION? Any records it changes are changed for real.'))) return;
@@ -160,6 +208,87 @@ export function mount(root, ctx) {
         <pre class="log mini">${esc(JSON.stringify(r.outputs, null, 2))}</pre></div>`;
     } catch (e) { out.innerHTML = errorBox(e); }
   }
+
+  // ---------- chat ----------
+  let agents = [];
+  let chat = { sessionId: '', turns: [], prodOk: false };
+  const agentName = () => el('agent').value;
+  async function loadAgents() {
+    try {
+      agents = await listAgents(conn);
+      el('agent').innerHTML = agents.length ? agents.map((a) => `<option value="${esc(a.name)}">${esc(a.label)}</option>`).join('') : '<option value="">No active agents</option>';
+      const last = await load(`afAgent:${conn.orgId}`, '');
+      if (agents.some((a) => a.name === last)) el('agent').value = last;
+      if (!agents.length) el('log').innerHTML = '<div class="note">No active agent found. Activate an agent in Agent Builder, then reopen this tab.</div>';
+    } catch (e) {
+      el('agent').innerHTML = '<option value="">Not available</option>';
+      el('log').innerHTML = `${errorBox(e)}<div class="note">Chatting needs an active Agentforce agent and Spring '25 or later (the "generateAiAgentResponse" action).</div>`;
+    }
+    drawChat(); loadTests();
+  }
+  function drawChat() {
+    if (!agents.length) return;
+    el('log').innerHTML = chat.turns.length ? chat.turns.map((t) => `<div class="af-msg ${t.who}">${t.who === 'me' ? esc(t.text) : t.err ? `<span class="err-n">⚠ ${esc(t.err)}</span>` : mdLite(t.text || '(empty answer)')}
+        ${t.ms ? `<div class="af-meta">${(t.ms / 1000).toFixed(1)} s${t.raw ? ` · <details><summary>raw</summary><pre class="log mini">${esc(JSON.stringify(t.raw, null, 2))}</pre></details>` : ''}</div>` : ''}</div>`).join('')
+      : `<div class="af-empty">Say hello to <b>${esc(agents.find((a) => a.name === agentName())?.label || 'the agent')}</b>. Try: ${['Hi', 'What can you help me with?'].map((x) => `<button class="btn sm ghost" data-say="${esc(x)}">${esc(x)}</button>`).join(' ')}</div>`;
+    el('log').scrollTop = el('log').scrollHeight;
+  }
+  async function send(text) {
+    text = (text || '').trim();
+    if (!text || !agentName()) return;
+    if (conn.isProduction && !chat.prodOk) {
+      if (!(await confirmWrite(conn, 'Chat with this agent in PRODUCTION? Its actions run for real as you.'))) return;
+      chat.prodOk = true;
+    }
+    el('msg').value = '';
+    chat.turns.push({ who: 'me', text });
+    const wait = { who: 'bot', text: '…thinking' };
+    chat.turns.push(wait); drawChat();
+    el('log').lastElementChild.innerHTML = spinner('The agent is thinking…');
+    try {
+      const r = await askAgent(conn, agentName(), text, chat.sessionId);
+      chat.sessionId = r.sessionId;
+      Object.assign(wait, { text: r.text, ms: r.ms, raw: r.raw });
+    } catch (e) { Object.assign(wait, { text: '', err: e.message }); }
+    drawChat();
+  }
+  const newChat = () => { chat = { sessionId: '', turns: [], prodOk: chat.prodOk }; drawChat(); };
+
+  // ---------- test cases ----------
+  let results = [];
+  const testsKey = () => `afTests:${conn.orgId}:${agentName()}`;
+  async function loadTests() { if (agentName()) el('tests').value = await load(testsKey(), ''); }
+  async function runTests() {
+    const list = parseTests(el('tests').value);
+    if (!list.length) { toast('Add at least one test line', 'info'); return; }
+    if (!agentName()) { toast('Pick an agent first', 'info'); return; }
+    await save(testsKey(), el('tests').value);
+    if (!confirm(`Run ${list.length} test(s) against ${agentName()}? Each one is a real agent call and uses Einstein requests.`)) return;
+    if (conn.isProduction && !(await confirmWrite(conn, 'Run these tests in PRODUCTION? The agent\'s actions run for real.'))) return;
+    const one = el('oneSession').checked;
+    let sid = '';
+    results = [];
+    const out = el('tout');
+    for (const [i, t] of list.entries()) {
+      out.innerHTML = spinner(`Test ${i + 1} of ${list.length}: ${t.q}`);
+      try {
+        const r = await askAgent(conn, agentName(), t.q, one ? sid : '');
+        sid = r.sessionId;
+        const c = checkAnswer(r.text, t);
+        results.push({ n: i + 1, q: t.q, pass: c.pass, ms: r.ms, answer: r.text, why: [c.missing.length && `missing: ${c.missing.join(', ')}`, c.found.length && `should not say: ${c.found.join(', ')}`].filter(Boolean).join(' · ') });
+      } catch (e) { results.push({ n: i + 1, q: t.q, pass: false, ms: 0, answer: '', why: `error: ${e.message}` }); }
+    }
+    const ok = results.filter((r) => r.pass).length;
+    const avg = results.reduce((a, r) => a + r.ms, 0) / results.length / 1000;
+    out.innerHTML = `<div class="cards small"><div class="card ${ok === results.length ? 'ok' : 'bad'}"><div class="v">${ok} / ${results.length}</div><div class="l">passed</div></div><div class="card"><div class="v">${avg.toFixed(1)} s</div><div class="l">average answer time</div></div></div>
+      ${table([{ key: 'n', label: '#' }, { key: 'pass', label: 'Result', render: (r) => (r.pass ? '✅ Pass' : '❌ Fail') }, { key: 'q', label: 'Question' }, { key: 'answer', label: 'Answer', render: (r) => `<div class="af-ans">${esc(r.answer)}</div>` }, { key: 'why', label: 'Why it failed' }, { key: 'ms', label: 'Time', render: (r) => (r.ms ? `${(r.ms / 1000).toFixed(1)} s` : '') }], results, { rowAttrs: (r) => (r.pass ? '' : 'class="row-bad"') })}`;
+  }
+
+  root.addEventListener('keydown', (e) => {
+    if (e.target === el('msg') && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(el('msg').value); }
+  });
+  el('agent').addEventListener('change', () => { save(`afAgent:${conn.orgId}`, agentName()); newChat(); loadTests(); });
+  el('tests').addEventListener('change', () => { if (agentName()) save(testsKey(), el('tests').value); });
 
   root.addEventListener('input', (e) => {
     const r = e.target.closest('[data-row]');
@@ -177,6 +306,8 @@ export function mount(root, ctx) {
       if (sub.dataset.sub === 'pt' && !inv) loadInventory();
       return;
     }
+    const say = e.target.closest('[data-say]');
+    if (say) { send(say.dataset.say); return; }
     const d = e.target.closest('[data-del]');
     if (d) { rows.splice(+d.dataset.del, 1); if (!rows.length) rows.push({ name: '', value: '' }); drawRows(); return; }
     const act = e.target.closest('[data-act]');
@@ -185,6 +316,20 @@ export function mount(root, ctx) {
     if (!a) return;
     const k = a.dataset.a;
     if (k === 'inv') loadInventory();
+    if (k === 'send') send(el('msg').value);
+    if (k === 'newchat') newChat();
+    if (k === 'runtests') runTests();
+    if (k === 'tcsv') { if (!results.length) { toast('Run the tests first', 'info'); return; } download(`agent-tests_${agentName()}_${stamp()}.csv`, toCSV(['n', 'q', 'pass', 'answer', 'why', 'ms'], results)); }
+    if (k === 'transcript') {
+      if (!chat.turns.length) { toast('Nothing to save yet', 'info'); return; }
+      download(`agent-chat_${agentName()}_${stamp()}.md`, `# Chat with ${agentName()}\n\n${chat.turns.map((t) => `**${t.who === 'me' ? 'You' : 'Agent'}:** ${t.err ? `⚠ ${t.err}` : t.text}`).join('\n\n')}\n`, 'text/markdown');
+    }
+    if (k === 'totest') {
+      const qs = chat.turns.filter((t) => t.who === 'me').map((t) => t.text.replace(/\s+/g, ' '));
+      if (!qs.length) { toast('Ask something first', 'info'); return; }
+      el('tests').value = `${el('tests').value.trim()}\n${qs.join('\n')}`.trim(); save(testsKey(), el('tests').value);
+      toast(`${qs.length} question(s) added to Test cases: add the expected words after |`, 'ok');
+    }
     if (k === 'addRow') { rows.push({ name: '', value: '' }); drawRows(); }
     if (k === 'loadIn') { loadedFor = ''; loadInputs(); }
     if (k === 'preview') runPt(true);
@@ -193,5 +338,6 @@ export function mount(root, ctx) {
     if (k === 'runAct') runCurrent();
   });
   drawRows();
+  loadAgents();
   return {};
 }

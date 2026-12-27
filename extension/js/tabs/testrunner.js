@@ -1,3 +1,4 @@
+import { aiFixButton } from '../ai.js';
 import { $, esc, spinner, errorBox, empty, table, toast, toCSV, download, stamp, load as loadPref, save } from '../util.js';
 import { findTestClasses, startRun, waitForRun, abortRun, fetchResults, summarize, runCoverage, testsForChanged, updateTestHistory } from '../testrun.js';
 
@@ -113,7 +114,7 @@ export function mount(root, ctx) {
       <div class="toolbar">${fails.length ? '<button class="btn sm" data-a="rerun">↻ Re-run failed classes</button>' : ''}<button class="btn sm" data-a="csv">⬇ Results CSV</button><span class="grow"></span><a href="#coverage" class="btn sm">✅ Org coverage</a></div>
       <div data-el="rcov"></div>
       ${flaky.length ? `<h3>🎲 Flaky tests</h3><p class="muted mini">These passed in some recent runs and failed in others (last 10 runs kept in this browser). Look for test data that depends on time, order or existing records.</p>${table([{ key: 'test', label: 'Test' }, { key: 'passes', label: 'Passed', render: (f) => `${f.passes} of ${f.runs}` }, { key: 'last', label: 'Recent runs (old → new)', render: (f) => f.last.replace(/P/g, '✅').replace(/F/g, '❌') }], flaky)}` : ''}
-      ${fails.length ? `<h3>Failures</h3>${fails.map((f) => `<div class="card warn"><b>${esc(f.cls)}.${esc(f.method)}</b> <span class="muted mini">${esc(f.outcome)}</span><div>${esc(f.message)}</div>${f.stack ? `<pre class="log mini">${esc(f.stack)}</pre>` : ''}</div>`).join('')}` : ''}
+      ${fails.length ? `<h3>Failures</h3>${fails.map((f) => `<div class="card warn"><b>${esc(f.cls)}.${esc(f.method)}</b> <span class="muted mini">${esc(f.outcome)}</span><div>${esc(f.message)}</div>${f.stack ? `<pre class="log mini">${esc(f.stack)}</pre>` : ''}${aiFixButton({ type: 'ApexClass', name: f.cls, message: `${f.cls}.${f.method}: ${f.message || ''}\n${f.stack || ''}` })}</div>`).join('')}` : ''}
       <h3>By class</h3>
       ${table([{ key: 'cls', label: 'Class' }, { key: 'passed', label: 'Passed' }, { key: 'failed', label: 'Failed', render: (c) => (c.failed ? `<b style="color:var(--bad)">${c.failed}</b>` : '0') }, { key: 'ms', label: 'Time', render: (c) => `${(c.ms / 1000).toFixed(2)} s` }], s.byClass)}
       <details><summary>All ${s.total} test methods</summary>${table([{ key: 'cls', label: 'Class' }, { key: 'method', label: 'Method' }, { key: 'outcome', label: 'Result', render: (r) => (r.outcome === 'Pass' ? '✅ Pass' : `❌ ${esc(r.outcome)}`) }, { key: 'ms', label: 'ms' }], lastResults, { maxRows: 5000 })}</details>`;
@@ -138,5 +139,10 @@ export function mount(root, ctx) {
     if (act === 'csv') download(`tests_${stamp()}.csv`, toCSV(['cls', 'method', 'outcome', 'ms', 'message', 'stack'], lastResults));
   });
   load();
+  // Flaky tests from earlier runs, shown before any new run so they are not forgotten.
+  loadPref(`testHist:${conn.host}`, {}).then((hist) => {
+    const f = updateTestHistory(hist, []).flaky;
+    if (f.length && !el('res').innerHTML) el('res').innerHTML = `<div class="warn-box">🎲 <b>${f.length} flaky test(s)</b> in recent runs (passed sometimes, failed other times): ${f.slice(0, 8).map((x) => `<code>${esc(x.test)}</code> ${x.last.replace(/P/g, '✅').replace(/F/g, '❌')}`).join(' · ')}${f.length > 8 ? ' …' : ''}. Check test data that depends on time, order or existing records.</div>`;
+  }).catch(() => {});
   return {};
 }

@@ -43,3 +43,10 @@ export function deployRisks(info, { prod = false, testLevel = '', runTests = [] 
   const rank = { high: 0, medium: 1, low: 2 };
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
+
+/** One number for the whole deploy, 0 (safe) to 100, and its level. Pure. */
+export function riskScore(risks) {
+  const w = { high: 35, medium: 12, low: 3 };
+  const score = Math.min(100, (risks || []).reduce((a, r) => a + (w[r.severity] || 0), 0));
+  return { score, level: score >= 35 ? 'high' : score >= 12 ? 'medium' : 'low', label: score >= 35 ? '🔴 High risk' : score >= 12 ? '🟠 Medium risk' : '🟢 Low risk' };
+}

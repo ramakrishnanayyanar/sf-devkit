@@ -60,16 +60,16 @@ export function mount(root, ctx) {
   root.innerHTML = `
     <div class="pane-head"><h2>🔐 Login History</h2>
       <p class="sub">Who logged in, when, from where and with what result. Filter by profile, user, status and date range, see totals per user, and find users who have not logged in for a while.</p></div>
-    <div class="dc-tabs"><button class="dc-tab on" data-v="logins">🕘 Logins</button><button class="dc-tab" data-v="users">👥 By user</button><button class="dc-tab" data-v="idle">💤 Not logged in</button></div>
+    <div class="dc-tabs"><button class="dc-tab on" data-v="logins">🕘 Logins</button><button class="dc-tab" data-v="users">👥 By user</button><button class="dc-tab" data-v="geo">🗺 By location</button><button class="dc-tab" data-v="idle">💤 Not logged in</button></div>
     <div class="toolbar lh-bar">
-      <span data-only="logins users"><select data-el="preset"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="c">Custom range</option></select>
+      <span data-only="logins users geo"><select data-el="preset"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="c">Custom range</option></select>
         <input class="input sm" type="date" data-el="from" hidden> <input class="input sm" type="date" data-el="to" hidden></span>
       <span data-only="idle" hidden><b>Not logged in for</b> <select data-el="days"><option>7</option><option>30</option><option>60</option><option selected>90</option><option>180</option><option>365</option></select> days
         <label class="chk"><input type="checkbox" data-el="never" checked> include never logged in</label></span>
       <select data-el="profile"><option value="">All profiles</option></select>
-      <select data-el="status" data-only="logins users"><option value="">Any status</option><option value="ok">Success</option><option value="bad">Failed</option></select>
+      <select data-el="status" data-only="logins users geo"><option value="">Any status</option><option value="ok">Success</option><option value="bad">Failed</option></select>
       <input class="input sm" data-el="q" placeholder="User, username, IP, app…">
-      <button class="btn sm primary" data-a="load" data-only="logins users">Load</button>
+      <button class="btn sm primary" data-a="load" data-only="logins users geo">Load</button>
       <span class="grow"></span><span class="muted" data-el="n"></span>
       <button class="btn sm" data-a="csv">⬇ CSV</button><button class="btn sm" data-a="xlsx">⬇ Excel</button>
     </div>
@@ -95,9 +95,11 @@ export function mount(root, ctx) {
     try {
       if (!users.size) await loadUsers();
       // shortcut: newest 50,000 logins in the range only; for more use Event Log Files (LoginEvent / Login log).
-      const r = await conn.query(`SELECT UserId, LoginTime, Status, SourceIp, Application, LoginType, Browser, Platform, LoginUrl FROM LoginHistory${loginWhere(from, to)} ORDER BY LoginTime DESC`, {
-        max: 50000, onProgress: (n, t) => { el('n').textContent = `Fetched ${n.toLocaleString()} of ${t.toLocaleString()}…`; },
-      });
+      const opts = { max: 50000, onProgress: (n, t) => { el('n').textContent = `Fetched ${n.toLocaleString()} of ${t.toLocaleString()}…`; } };
+      const base = 'UserId, LoginTime, Status, SourceIp, Application, LoginType, Browser, Platform, LoginUrl';
+      // Where from (LoginGeo) when this user may read it; without it the rest still works.
+      const r = await conn.query(`SELECT ${base}, LoginGeo.Country, LoginGeo.City FROM LoginHistory${loginWhere(from, to)} ORDER BY LoginTime DESC`, opts)
+        .catch(() => conn.query(`SELECT ${base} FROM LoginHistory${loginWhere(from, to)} ORDER BY LoginTime DESC`, opts));
       rows = r.records.map((x) => { const u = users.get(String(x.UserId).slice(0, 15)) || {}; return { ...x, user: u.Name || x.UserId, username: u.Username || '', profile: u.Profile?.Name || '' }; });
       rows.more = !r.done;
       draw();
@@ -137,7 +139,18 @@ export function mount(root, ctx) {
     const per = byUser(f);
     el('cards').innerHTML = card(f.length, 'Logins') + card(failed, 'Failed', failed ? 'bad' : '') + card(per.length, 'Users') + card(new Set(f.map((r) => r.SourceIp)).size, 'IP addresses');
     el('n').textContent = rows.more ? 'Showing the newest 50,000 logins. Narrow the dates for older ones.' : '';
-    if (view === 'users') {
+    if (view === 'geo') {
+      const g = new Map();
+      for (const r of f) {
+        const k = r.LoginGeo ? [r.LoginGeo.City, r.LoginGeo.Country].filter(Boolean).join(', ') || 'Unknown' : 'Unknown (no location access)';
+        const x = g.get(k) || g.set(k, { place: k, logins: 0, failed: 0, users: new Set(), ips: new Set() }).get(k);
+        x.logins++; if (r.Status !== 'Success') x.failed++; x.users.add(r.UserId); x.ips.add(r.SourceIp);
+      }
+      shown = [...g.values()].map((x) => ({ ...x, users: x.users.size, ips: x.ips.size })).sort((a, b) => b.logins - a.logins);
+      const max = Math.max(1, ...shown.map((x) => x.logins));
+      cols = [{ key: 'place', label: 'Location' }, { key: 'logins', label: 'Logins', render: (x) => `<span style="display:inline-block;height:8px;width:${Math.round((x.logins / max) * 120)}px;background:var(--accent,#e8752a);border-radius:4px;margin-right:6px"></span>${x.logins}` },
+        { key: 'failed', label: 'Failed', render: (x) => (x.failed ? `<b class="bad">${x.failed}</b>` : '0') }, { key: 'users', label: 'Users' }, { key: 'ips', label: 'IPs' }];
+    } else if (view === 'users') {
       shown = per;
       cols = [{ key: 'user', label: 'User', render: (u) => userLink(u.UserId, u.user, u.username) }, { key: 'profile', label: 'Profile' }, { key: 'logins', label: 'Logins' },
         { key: 'failed', label: 'Failed', render: (u) => (u.failed ? `<b class="bad">${u.failed}</b>` : '0') }, { key: 'lastOk', label: 'Last successful', render: (u) => esc(when(u.lastOk)) }, { key: 'ips', label: 'IPs' }];

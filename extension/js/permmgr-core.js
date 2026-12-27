@@ -60,6 +60,8 @@ export function accessMetaXml(type, fullName, { recordTypes, layouts, ipRanges }
 /** Record-type rules: a profile has exactly one default per object and the default must be visible. Returns the fixed list. */
 export function setRecordType(list, recordType, key, value) {
   const obj = recordType.split('.')[0];
+  // A record type not in the metadata yet (shown from the org's list) is added when switched on.
+  if (value && !list.some((r) => r.recordType === recordType)) list = [...list, { recordType, visible: false, default: false }];
   return list.map((r) => {
     if (r.recordType === recordType) {
       const n = { ...r, [key]: value };

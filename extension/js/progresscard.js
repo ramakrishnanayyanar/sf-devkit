@@ -49,6 +49,7 @@ export async function saveBulkCsv(conn, soql, name, { all = false, signal, onSta
   let started = false;
   try {
     const write = async (t) => { const out = started ? t : '﻿' + t; started = true; if (file) await file.write(out); else parts.push(out); };
+    if (conn.expandSoql) soql = await conn.expandSoql(soql, true); // the Bulk API has no FIELDS()
     const r = await bulkQueryCsv(conn, soql, { all, write, signal, pageSize: file ? 100000 : 50000, onStatus });
     if (file) await file.close();
     else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(parts, { type: 'text/csv;charset=utf-8' })); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }

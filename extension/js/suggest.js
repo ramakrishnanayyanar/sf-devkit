@@ -225,7 +225,8 @@ export async function apexItems(ctx, data) {
   if (ctx.kind === 'apex') {
     const vars = Object.entries(ctx.vars || {}).map(([n, t]) => ({ label: n, detail: t, kind: 'var', boost: 10 }));
     const objs = ctx.prefix.length >= 2 ? (await data.objects().catch(() => [])).map((o) => ({ label: o.name, detail: o.label, kind: 'object', boost: -2 })) : [];
-    return [...vars, ...APEX_KW.map((k) => ({ label: k, kind: 'kw' })), ...APEX_TYPES.map((t) => ({ label: t.replace(/<.*>/, ''), insert: t.includes('<') ? t.replace('<>', '<$0>').replace('<, >', '<$0, >') : t, detail: 'type', kind: 'type' })),
+    const mine = ctx.prefix.length >= 2 && data.classes ? (await data.classes().catch(() => [])).map((c) => ({ label: c, detail: 'your class', kind: 'type', boost: 1 })) : [];
+    return [...vars, ...mine, ...APEX_KW.map((k) => ({ label: k, kind: 'kw' })), ...APEX_TYPES.map((t) => ({ label: t.replace(/<.*>/, ''), insert: t.includes('<') ? t.replace('<>', '<$0>').replace('<, >', '<$0, >') : t, detail: 'type', kind: 'type' })),
       ...Object.keys(APEX_STATIC).map((c) => ({ label: c, detail: 'class', kind: 'type', boost: 2 })), ...APEX_SNIPPETS.map((s) => ({ ...s, kind: 'snippet', boost: -1 })), ...objs];
   }
   if (ctx.kind === 'member') {
@@ -233,10 +234,12 @@ export async function apexItems(ctx, data) {
     const cls = Object.keys(APEX_STATIC).find((c) => c.toLowerCase() === head.toLowerCase());
     if (ctx.path.length === 1 && cls) return APEX_STATIC[cls].map((m) => ({ label: m.replace('()', ''), insert: m.replace('()', '($0)'), detail: `${cls}${m.endsWith('()') ? ' method' : ''}`, kind: m.endsWith('()') ? 'fn' : 'field' }));
     let type = (ctx.vars || {})[head];
-    if (!type) {
-      if (/^trigger$/i.test(head) || ctx.path.length > 1) return [];
-      return [];
+    // One of the org's classes: its static members (ClassName.) ; a variable of that class: its instance members.
+    if (data.classes && ctx.path.length === 1) {
+      const own = (await data.classes().catch(() => [])).find((c) => c.toLowerCase() === (type || head).toLowerCase());
+      if (own) return (await data.methods(own)).filter((x) => (type ? !x.static : x.static)).map((x) => ({ label: x.name, insert: x.kind === 'fn' ? `${x.name}($0)` : x.name, detail: `${own} · ${x.type}`, kind: x.kind }));
     }
+    if (!type) return [];
     const generic = type.match(/^(List|Set|Map)\b/i) || (type.endsWith('[]') ? ['List', 'List'] : null);
     if (generic) return APEX_INSTANCE[generic[1][0].toUpperCase() + generic[1].slice(1).toLowerCase()].map((m) => ({ label: m.replace('()', ''), insert: m.replace('()', '($0)'), detail: type, kind: 'fn' }));
     const inst = Object.keys(APEX_INSTANCE).find((t) => t.toLowerCase() === type.toLowerCase());
@@ -255,6 +258,16 @@ export async function apexItems(ctx, data) {
     } catch (e) { return []; }
   }
   return [];
+}
+
+/** Public / global members of an Apex class body: [{name, static, kind, type}]. */
+export function apexMembers(body) {
+  const out = []; const seen = new Set();
+  for (const m of String(body).matchAll(/^\s*(?:@\w+(?:\([^)]*\))?\s*)*((?:public|global)\s+(?:(?:static|virtual|override|abstract|final|with sharing|without sharing)\s+)*)([\w<>,.[\]\s]+?)\s+(\w+)\s*(\(|=|;|\{)/gim)) {
+    const name = m[3]; if (seen.has(name) || /^(class|interface|enum)$/i.test(m[2].trim())) continue;
+    seen.add(name); out.push({ name, static: /\bstatic\b/i.test(m[1]), kind: m[4] === '(' ? 'fn' : 'field', type: m[2].trim() });
+  }
+  return out;
 }
 
 export function jsItems() {
@@ -281,11 +294,18 @@ export function orgData(conn, tooling = false) {
     if (!fieldsCache.has(k)) fieldsCache.set(k, conn.describe(name, tooling).catch((e) => { fieldsCache.delete(k); throw e; }));
     return fieldsCache.get(k);
   };
-  let objs = null;
+  let objs = null; let classes = null; const methodCache = new Map();
   conn[key] = {
     objects: () => (objs = objs || conn.describeGlobal(tooling).then((g) => (g.sobjects || []).filter((o) => o.queryable !== false).map((o) => ({ name: o.name, label: o.label }))).catch((e) => { objs = null; throw e; })),
     fields: (o) => describe(o).then((d) => d.fields || []).catch(() => []),
     children: (o) => describe(o).then((d) => d.childRelationships || []).catch(() => []),
+    // The org's own Apex classes, and the methods of one (from its body): for ClassName. suggestions.
+    classes: () => (classes = classes || conn.query('SELECT Name FROM ApexClass WHERE NamespacePrefix = null ORDER BY Name', { max: 5000 }).then((r) => (r.records || []).map((x) => x.Name)).catch(() => { classes = null; return []; })),
+    methods: (cls) => {
+      const k = String(cls).toLowerCase();
+      if (!methodCache.has(k)) methodCache.set(k, conn.query(`SELECT Body FROM ApexClass WHERE Name = '${String(cls).replace(/\W/g, '')}' AND NamespacePrefix = null`).then((r) => apexMembers((r.records[0] || {}).Body || '')).catch(() => []));
+      return methodCache.get(k);
+    },
   };
   return conn[key];
 }
@@ -344,7 +364,7 @@ export function attachSuggest(ta, opts) {
     try {
       const data = orgData(opts.conn && opts.conn(), !!(opts.tooling && opts.tooling()));
       const safe = data || { objects: async () => [], fields: async () => [], children: async () => [] };
-      if (opts.provider) { const r = await opts.provider(text, pos); c = { prefix: r.prefix, start: r.start, kind: 'custom' }; list = r.items || []; }
+      if (opts.provider) { const r = await opts.provider(text, pos); c = { prefix: r.prefix, start: r.start, kind: 'custom', open: !!r.open }; list = r.items || []; }
       else if (lang === 'soql') { c = soqlContext(text, pos); list = await soqlItems(c, safe); }
       else if (lang === 'apex') { c = apexContext(text, pos); list = await apexItems(c, safe); }
       else if (lang === 'js') { const m = text.slice(0, pos).match(/[@\w]*$/); c = { prefix: m[0], start: pos - m[0].length, kind: 'js' }; list = jsItems(); }
@@ -353,7 +373,7 @@ export function attachSuggest(ta, opts) {
     if (my !== seq) return;
     if (c.kind === 'none' || (!force && !c.prefix && !['object', 'value', 'member', 'annotation'].includes(c.kind) && !(c.kind === 'field' && (c.path || []).length))) return close();
     items = c.kind === 'custom' ? list : rank(list, c.prefix, 50);
-    if (c.kind === 'custom' && !force && !c.prefix) return close();
+    if (c.kind === 'custom' && !force && !c.prefix && !c.open) return close();
     if (!items.length || (items.length === 1 && items[0].label === c.prefix)) return close();
     ctx = { ...c, start: c.start - pre.length }; sel = 0;
     if (ctx.start < 0) return close();

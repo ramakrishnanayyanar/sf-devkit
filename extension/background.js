@@ -5,6 +5,7 @@
 import { SETUP_PAGES } from './js/setup-pages.js';
 import { getPolicy, orgBlockReason, hostEnvKind } from './js/policy.js';
 import { isSalesforceApiHost, isValidValidationId } from './js/security.js';
+import { isCountQuery } from './js/bulkquery.js';
 
 // Opens this feedback form in a new tab when someone uninstalls SF DevKit. Empty = no page.
 const UNINSTALL_FORM = 'https://form.jotform.com/263458109157058';
@@ -192,4 +193,32 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   await chrome.storage.local.set({ scheduled });
   chrome.action.setBadgeBackgroundColor({ color: job.status === 'Started' ? '#2e844a' : '#c23934' });
   chrome.action.setBadgeText({ text: job.status === 'Started' ? '✓' : '!' });
+});
+
+// ---------- SOQL watches: a saved COUNT() query run every few hours; a change lights the toolbar badge ----------
+// Read-only (one COUNT() query per watch). The app lists the watches and clears the flag when they are seen.
+const WATCH_ALARM = 'sfdk-watch';
+async function ensureWatchAlarm() {
+  const { watches = [] } = await chrome.storage.local.get('watches');
+  if (watches.length) chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 60 });
+  else chrome.alarms.clear(WATCH_ALARM);
+}
+chrome.runtime.onStartup?.addListener(() => { ensureWatchAlarm().catch(() => {}); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.watches) ensureWatchAlarm().catch(() => {}); });
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== WATCH_ALARM) return;
+  const { watches = [] } = await chrome.storage.local.get('watches');
+  let changed = false;
+  for (const w of watches) {
+    if (!isCountQuery(w.soql) || Date.now() - (w.ranAt || 0) < (w.hours || 24) * 3600e3 - 60e3) continue;
+    try {
+      const r = await sfGet(w.host, `/services/data/{v}/query/?q=${encodeURIComponent(w.soql)}`);
+      const n = Number(r.totalSize) || 0;
+      if (w.count != null && n !== w.count) { w.changed = true; w.prev = w.count; changed = true; }
+      w.count = n; w.error = '';
+    } catch (e) { w.error = e.message; }
+    w.ranAt = Date.now();
+  }
+  await chrome.storage.local.set({ watches });
+  if (changed) { chrome.action.setBadgeBackgroundColor({ color: '#0b5cab' }); chrome.action.setBadgeText({ text: '●' }); }
 });

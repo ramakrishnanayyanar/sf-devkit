@@ -39,9 +39,9 @@ export function mount(root, ctx) {
           <span class="muted" data-el="info"></span>
         </div>
         <div class="muted mini" data-el="limitnote"></div>
+        <div data-el="out"></div>
         <h3>Preview</h3>
         <div data-el="preview"><p class="muted">Pick an object to see the first rows here.</p></div>
-        <div data-el="out"></div>
       </div>
     </div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
@@ -91,6 +91,9 @@ export function mount(root, ctx) {
     fields.forEach((f) => { f._on = x.fields.includes(f.name); });
     el('where').value = x.where || ''; el('order').value = x.order || ''; el('limit').value = x.limit || '';
     drawFields(); buildSoql();
+    // A saved export is usually re-run as is: offer the one-click file.
+    el('out').innerHTML = `<div class="card ex-prog"><b>⭐ ${esc(x.name)}</b> loaded <span class="muted mini">(${x.fields.length} fields${x.where ? ', with filters' : ''})</span>
+      <div class="toolbar"><button class="btn primary sm" data-a="bulk">⚡ Run it now as Bulk CSV</button><button class="btn sm" data-a="export">⬇ CSV</button><button class="btn sm" data-a="xlsx">⬇ Excel</button></div></div>`;
   });
 
   function drawFields() {

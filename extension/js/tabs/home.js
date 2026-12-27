@@ -1,5 +1,7 @@
 // Home: org health at a glance, your tools and the records you opened last.
-import { esc, spinner, empty } from '../util.js';
+import { esc, spinner, empty, load, fmtDate } from '../util.js';
+import { DEFAULT_OBJECTS, deletedRecords } from '../recycle.js';
+import { releaseOf, nextRelease, RELEASE_NOTES_URL, trustUrl } from '../release.js';
 
 const STARTERS = ['soql', 'deployments', 'codeedit', 'logs', 'perms', 'audit', 'cleanup', 'pageexplorer'];
 
@@ -34,6 +36,8 @@ export function mount(root, ctx) {
       <section class="card"><h3>Your tools</h3><div class="tool-tiles">${tools.map((t) => `<a class="tool-tile" href="#${t.id}"><span class="ico">${t.icon}</span>${esc(t.label)}</a>`).join('')}</div>
         <div class="note">Tip: ☆ a tool in the menu to pin it here. Press <kbd>?</kbd> for keyboard shortcuts.</div></section>
       <section class="card"><h3>Recently viewed in Salesforce</h3><div data-el="recent">${spinner()}</div></section>
+      <section class="card"><h3>🚀 Salesforce release</h3><div data-el="rel">${spinner()}</div></section>
+      <section class="card"><h3>♻️ Recycle Bin <a class="mini" href="#recyclebin" style="font-weight:400;margin-left:8px">Open →</a></h3><div data-el="bin">${spinner()}</div></section>
     </div>`;
   const el = (n) => root.querySelector(`[data-el="${n}"]`);
 
@@ -43,7 +47,11 @@ export function mount(root, ctx) {
     conn.rest('/limits').catch(() => null),
     conn.query("SELECT COUNT() FROM AsyncApexJob WHERE Status = 'Failed' AND CreatedDate = LAST_N_DAYS:7").then((r) => r.totalSize).catch(() => null),
     conn.query('SELECT Id, Status, CompletedDate, NumberComponentErrors, NumberTestErrors FROM DeployRequest ORDER BY CreatedDate DESC LIMIT 1', { tooling: true }).then((r) => r.records[0] || null).catch(() => null),
-  ]).then(([limits, failed, dep]) => {
+    // Certificates that expire in the next 30 days (or already did): an expired one breaks SSO and callouts.
+    conn.query(`SELECT MasterLabel, ExpirationDate FROM Certificate WHERE ExpirationDate <= ${new Date(Date.now() + 30 * 864e5).toISOString().replace(/\.\d{3}Z$/, 'Z')} ORDER BY ExpirationDate`, { tooling: true }).then((r) => r.records).catch(() => []),
+    // Scheduled jobs whose last run broke them (state ERROR / BLOCKED).
+    conn.query("SELECT COUNT() FROM CronTrigger WHERE State IN ('ERROR', 'BLOCKED')").then((r) => r.totalSize).catch(() => 0),
+  ]).then(([limits, failed, dep, certs, cronBad]) => {
     const api = usedPct(limits?.DailyApiRequests);
     const data = usedPct(limits?.DataStorageMB);
     const file = usedPct(limits?.FileStorageMB);
@@ -56,6 +64,8 @@ export function mount(root, ctx) {
       data != null ? card(`${data}%`, 'data storage used', level(data), '#limits') : '',
       file != null ? card(`${file}%`, 'file storage used', level(file), '#limits') : '',
       failed != null ? card(failed, 'failed async jobs, last 7 days', failed ? 'warn' : 'ok', '#jobs') : '',
+      certs.length ? `<a href="#health" class="card bad" title="${esc(certs.map((c) => `${c.MasterLabel}: ${new Date(c.ExpirationDate).toLocaleDateString()}`).join('\n'))}"><div class="v">🔐 ${certs.length}</div><div class="l">certificate${certs.length > 1 ? 's' : ''} expiring in 30 days · ${esc(certs[0].MasterLabel)} ${esc(new Date(certs[0].ExpirationDate).toLocaleDateString())}</div></a>` : '',
+      cronBad ? card(`⏰ ${cronBad}`, 'scheduled job(s) in error or blocked', 'bad', '#jobs') : '',
       dep ? card(depOk ? '✓' : esc(dep.Status), `last deployment${dep.CompletedDate ? ` · ${esc(new Date(dep.CompletedDate).toLocaleDateString())}` : ''}`, depOk ? 'ok' : /Failed|Canceled/.test(dep.Status) ? 'bad' : '', '#deployments') : '',
     ].join('') || empty('Org health needs the View Setup permission.', '🩺');
   });
@@ -66,5 +76,22 @@ export function mount(root, ctx) {
       ? `<ul class="recent-list">${rows.map((x) => `<li><a class="idlink" data-id="${esc(x.Id)}" href="${esc(conn.recordUrl(x.Id))}">${esc(x.Name || x.Id)}</a> <span class="badge">${esc(x.Type)}</span></li>`).join('')}</ul><div class="note">Click a name for a quick view without leaving this page.</div>`
       : empty('Records you open in Salesforce show up here.', '🕘');
   }).catch(() => { el('recent').innerHTML = empty('Records you open in Salesforce show up here.', '🕘'); });
+  // Which release this org is on, the next one, and where to read about it.
+  (async () => {
+    const cur = releaseOf(conn.apiVersion); const nx = nextRelease(conn.apiVersion);
+    let inst = ''; let sbx = false;
+    try { const o = (await conn.query('SELECT InstanceName, IsSandbox FROM Organization')).records[0]; inst = o.InstanceName; sbx = o.IsSandbox; } catch { /* optional */ }
+    el('rel').innerHTML = cur ? `<div style="font-size:1.4em;font-weight:700">${esc(cur.name)}</div>
+      <div class="muted">This org (API v${esc(conn.apiVersion)}${inst ? `, instance ${esc(inst)}` : ''})</div>
+      <p style="margin:10px 0 4px">Next: <b>${esc(nx.name)}</b>, usually in production in <b>${esc(nx.usual)}</b>. ${sbx ? 'Sandboxes on a preview instance get it about a month earlier.' : 'Preview sandboxes get it about a month earlier: test there first.'}</p>
+      <div class="toolbar"><a class="btn sm" target="_blank" rel="noopener" href="${esc(RELEASE_NOTES_URL)}">📖 Release notes ↗</a><a class="btn sm" target="_blank" rel="noopener" href="${esc(trustUrl(inst))}" title="Exact upgrade dates and maintenance for this org's instance">📅 Dates for ${esc(inst || 'your instance')} ↗</a></div>`
+      : empty('Could not tell the release.');
+  })();
+  // Latest deleted records, from the objects picked in the Recycle Bin tool.
+  load('recycleObjects', DEFAULT_OBJECTS).then((v) => deletedRecords(conn, String(v || DEFAULT_OBJECTS).split(/[\s,;]+/).filter(Boolean), { limit: 5 })).then(({ rows }) => {
+    el('bin').innerHTML = rows.length
+      ? `<ul class="recent-list">${rows.slice(0, 8).map((x) => `<li>${esc(x.name)} <span class="badge">${esc(x.object)}</span> <span class="muted mini">${esc(fmtDate(x.when))}${x.by ? ` · ${esc(x.by)}` : ''}</span></li>`).join('')}</ul><div class="note"><a href="#recyclebin">Open the Recycle Bin</a> to restore them.</div>`
+      : empty('Nothing deleted in the last 15 days.', '♻️');
+  }).catch(() => { el('bin').innerHTML = empty('Could not read the Recycle Bin.', '♻️'); });
   return {};
 }

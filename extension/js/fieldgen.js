@@ -36,7 +36,7 @@ export const TYPE_SPEC = {
 export const TYPES = Object.keys(TYPE_SPEC);
 // The first 11 keep the old order, so rows pasted without a header still line up.
 export const COLUMNS = ['Label', 'ApiName', 'Type', 'Length', 'Decimals', 'Values', 'ReferenceTo', 'Required', 'Default', 'HelpText', 'Description',
-  'Unique', 'ExternalId', 'VisibleLines', 'Restricted', 'Sorted', 'DeleteConstraint', 'RelationshipLabel', 'DisplayFormat', 'ReturnType', 'Formula', 'BlankAsZero'];
+  'Unique', 'ExternalId', 'VisibleLines', 'Restricted', 'Sorted', 'DeleteConstraint', 'RelationshipLabel', 'DisplayFormat', 'ReturnType', 'Formula', 'BlankAsZero', 'Access'];
 
 // "Long Text Area", "Rich text", "Auto number", "Multi-select picklist" -> the type keys above.
 const ALIAS = { longtext: 'LongTextArea', textarealong: 'LongTextArea', richtext: 'Html', richtextarea: 'Html', textarearich: 'Html', html: 'Html',
@@ -200,13 +200,14 @@ export const layoutBehavior = (r) => (readOnlyType(r) ? 'Readonly' : TYPE_SPEC[r
  * Goes into the first section that has columns (the main "Information" section), spread over its columns, skipping fields already there.
  * items: [{ field: 'Region__c', behavior: 'Edit' }]  -> { meta, added }
  */
-export function addFieldsToLayout(meta, items) {
+export function addFieldsToLayout(meta, items, sectionIndex = null) {
   const m = JSON.parse(JSON.stringify(meta || {}));
   const sections = m.layoutSections || [];
   const onLayout = new Set(sections.flatMap((s) => (s.layoutColumns || []).flatMap((c) => (c.layoutItems || []).map((i) => i.field)).filter(Boolean)));
   const todo = items.filter((i) => !onLayout.has(i.field));
   if (!todo.length) return { meta: m, added: 0 };
-  let sec = sections.find((s) => (s.layoutColumns || []).length && s.style !== 'CustomLinks');
+  let sec = sectionIndex != null && sections[sectionIndex] && (sections[sectionIndex].layoutColumns || []).length ? sections[sectionIndex]
+    : sections.find((s) => (s.layoutColumns || []).length && s.style !== 'CustomLinks');
   if (!sec) { sec = { label: 'Information', style: 'TwoColumnsTopToBottom', customLabel: false, detailHeading: true, editHeading: true, layoutColumns: [{ layoutItems: [] }, { layoutItems: [] }] }; sections.unshift(sec); m.layoutSections = sections; }
   for (const it of todo) {
     const col = sec.layoutColumns.reduce((a, c) => ((c.layoutItems || []).length < (a.layoutItems || []).length ? c : a));
@@ -238,4 +239,47 @@ export function guessType(label) {
   if (has(/^ (is|has|can|should|allow|enable|active|opt)\b/)) return 'Checkbox';
   if (has(/\b(notes|comments|description|details|summary)\b/)) return 'LongTextArea';
   return '';
+}
+
+const APEX_RETURN = { Text: 'STRING', Number: 'DECIMAL', Currency: 'DECIMAL', Percent: 'DECIMAL', Checkbox: 'BOOLEAN', Date: 'DATE', DateTime: 'DATETIME' };
+const apexStr = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`;
+/**
+ * Anonymous Apex that runs a formula on one record with Salesforce's own FormulaEval and reports through an exception
+ * (executeAnonymous returns no debug log): "FX_OK:<value>" or "FX_ERR:<message>". recordId '' = the last modified record.
+ */
+export function formulaEvalApex(object, returnType, formula, recordId = '') {
+  if (!/^[A-Za-z]\w*$/.test(object)) throw new Error('Bad object name');
+  if (recordId && !/^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/.test(recordId)) throw new Error('That is not a record Id');
+  return `class FxResult extends Exception {}
+String out;
+try {
+  FormulaEval.FormulaInstance f = Formula.builder().withType(${object}.class).withReturnType(FormulaEval.FormulaReturnType.${APEX_RETURN[returnType] || 'STRING'}).withFormula(${apexStr(formula)}).build();
+  List<String> fields = new List<String>(f.getReferencedFields());
+  if (fields.isEmpty()) fields.add('Id');
+  List<SObject> recs = Database.query('SELECT ' + String.join(fields, ',') + ' FROM ${object} ${recordId ? `WHERE Id = \\'${recordId}\\'` : 'ORDER BY LastModifiedDate DESC'} LIMIT 1');
+  if (recs.isEmpty()) out = 'FX_ERR:No ${object} record found to try the formula on';
+  else out = 'FX_OK:' + recs[0].Id + '|' + String.valueOf(f.evaluate(recs[0]));
+} catch (Exception e) { out = 'FX_ERR:' + e.getMessage(); }
+throw new FxResult(out);`;
+}
+
+/** executeAnonymous result -> { ok, id, value } or { ok: false, error } */
+export function formulaEvalResult(r) {
+  if (r && r.compiled === false) return { ok: false, error: /FormulaEval|Formula\.builder|Invalid type/i.test(r.compileProblem || '') ? 'This org cannot run formulas from Apex (FormulaEval needs a recent Salesforce release). Use ✔ Check with Salesforce instead.' : r.compileProblem };
+  const m = /FX_(OK|ERR):([\s\S]*)$/.exec(r?.exceptionMessage || '');
+  if (!m) return { ok: false, error: r?.exceptionMessage || 'No result' };
+  if (m[1] === 'ERR') return { ok: false, error: m[2] };
+  const k = m[2].indexOf('|');
+  return { ok: true, id: m[2].slice(0, k), value: m[2].slice(k + 1) };
+}
+
+/** Sections of a layout that can take fields: [{index, label}]. Pure. */
+export const layoutSections = (meta) => (meta?.layoutSections || []).map((s, index) => ({ index, label: s.label || `Section ${index + 1}`, ok: (s.layoutColumns || []).length && s.style !== 'CustomLinks' })).filter((s) => s.ok);
+
+/** A row's own Access cell: "Sales User; Support Agent:read" -> [{name, edit}]. Pure. */
+export function parseAccess(cell) {
+  return String(cell || '').split(/[;\n]/).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const m = x.match(/^(.*?)\s*:\s*(read|edit)$/i);
+    return m ? { name: m[1].trim(), edit: m[2].toLowerCase() === 'edit' } : { name: x, edit: true };
+  });
 }

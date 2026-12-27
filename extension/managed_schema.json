@@ -3,12 +3,12 @@
   "properties": {
     "disableAI": {
       "title": "Disable AI features",
-      "description": "When true, the AI Assistant and every AI button are removed and nothing can be sent to any AI provider.",
+      "description": "When true, the AI Assistant and every AI button are removed and nothing can be sent to the org's AI.",
       "type": "boolean"
     },
     "requireAIPreview": {
       "title": "Always show the AI preview",
-      "description": "When true, users always see exactly what will be sent to the AI provider and must click Send. The 'Don't show this again' option is removed.",
+      "description": "When true, users always see exactly what will be sent to the org's AI and must click Send. The 'Don't show this again' option is removed.",
       "type": "boolean"
     },
     "readOnlyProduction": {

@@ -103,6 +103,36 @@ export function toSfDate(v, type) {
 
 /** Checks rows against field definitions without saving. -> [{row (1-based sheet row), column, problem}]. Pure.
  *  map: column index -> field name; fields: describe fields; action: insert | update | upsert | delete | undelete */
+/**
+ * Anonymous Apex that inserts or updates the records, then throws, so Salesforce rolls everything back (records,
+ * trigger work, emails, queued jobs). The thrown message carries each row's outcome: "DRY:<i>\tOK" or "DRY:<i>\t<errors>". Pure.
+ * Apex source is capped (~32k), so only the rows that fit are sent. -> { apex, sent }
+ */
+export function dryRunApex(action, recs, maxChars = 24000) {
+  if (!['insert', 'update'].includes(action)) throw new Error('The test run works for Insert and Update.');
+  const esc = (t) => t.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n');
+  let sent = 0; let json = '[]';
+  for (let n = 1; n <= recs.length; n++) { const j = esc(JSON.stringify(recs.slice(0, n))); if (j.length > maxChars) break; json = j; sent = n; }
+  if (!sent) throw new Error('The first row is too big for a test run.');
+  return { sent, apex: `class DryRun extends Exception {}
+List<SObject> recs = (List<SObject>) JSON.deserialize('${json}', List<SObject>.class);
+Database.SaveResult[] rs = Database.${action}(recs, false);
+List<String> out = new List<String>();
+for (Integer i = 0; i < rs.size(); i++) {
+  if (rs[i].isSuccess()) out.add('DRY:' + i + '\\tOK');
+  else { List<String> m = new List<String>(); for (Database.Error e : rs[i].getErrors()) m.add(e.getStatusCode() + ': ' + e.getMessage() + (e.getFields().isEmpty() ? '' : ' (' + String.join(e.getFields(), ', ') + ')')); out.add('DRY:' + i + '\\t' + String.join(m, '; ').replace('\\n', ' ')); }
+}
+throw new DryRun(String.join(out, '\\n'));` };
+}
+
+/** executeAnonymous result of dryRunApex -> [{i, ok, error}] or throws. Pure. */
+export function dryRunResult(r) {
+  if (r && r.compiled === false) throw new Error(r.compileProblem || 'Could not compile the test run');
+  const lines = String(r?.exceptionMessage || '').split('\n').map((l) => /DRY:(\d+)\t(.*)$/.exec(l)).filter(Boolean);
+  if (!lines.length) throw new Error(r?.exceptionMessage || 'No result from the test run');
+  return lines.map((m) => ({ i: Number(m[1]), ok: m[2] === 'OK', error: m[2] === 'OK' ? '' : m[2] }));
+}
+
 export function checkRows(header, data, map, fields, action) {
   const out = [];
   if (action === 'delete' || action === 'undelete') return out;
@@ -128,6 +158,24 @@ export function checkRows(header, data, map, fields, action) {
         if (bad.length) out.push({ row, column: header[c], problem: `"${bad.join(';')}" is not an allowed value of ${f.label}` });
       }
     });
+  });
+  return out;
+}
+
+/**
+ * Rows the file repeats: the same Id or External Id twice (update / upsert / delete would hit one record twice,
+ * and Salesforce fails the second), or the same full row twice on insert (a copy). Pure.
+ */
+export function fileDupes(header, data, map, action, extId = '') {
+  const out = [];
+  const keyCol = action === 'insert' ? -1 : map.indexOf(action === 'upsert' && extId ? extId : 'Id');
+  const seen = new Map();
+  data.forEach((r, i) => {
+    const isId = keyCol >= 0 && map[keyCol] === 'Id';
+    const k = keyCol >= 0 ? (isId ? String(r[keyCol] ?? '').trim().slice(0, 15) : String(r[keyCol] ?? '').trim().toLowerCase()) : JSON.stringify(r.map((x) => String(x ?? '').trim()));
+    if (!k || k === '[]' || (keyCol < 0 && r.every((x) => !String(x ?? '').trim()))) return;
+    if (seen.has(k)) out.push({ row: i + 2, column: keyCol >= 0 ? header[keyCol] : '(whole row)', problem: keyCol >= 0 ? `Same ${header[keyCol]} as row ${seen.get(k)}: the second one fails or overwrites the first` : `Same as row ${seen.get(k)}: inserts the record twice` });
+    else seen.set(k, i + 2);
   });
   return out;
 }
@@ -245,7 +293,8 @@ export function mount(root, ctx) {
     }
     const action = el('action').value;
     const md = isCmdt(el('obj').value);
-    const usable = fields.filter((f) => f.name === 'Id' || (md ? (f.name === 'DeveloperName' || f.name === 'MasterLabel' || /__c$/.test(f.name)) : action === 'insert' ? f.createable : f.updateable || f.createable || f.idLookup));
+    // Insert makes new records with new Ids, so an Id column is never sent: it is skipped, not mapped.
+    const usable = fields.filter((f) => (f.name === 'Id' && (md || action !== 'insert')) || (md ? (f.name === 'DeveloperName' || f.name === 'MasterLabel' || /__c$/.test(f.name)) : action === 'insert' ? f.createable : f.updateable || f.createable || f.idLookup));
     const memory = await load(memKey(), {});
     const matched = header.map((h) => (h.startsWith('__') ? '' : matchField(h, usable, memory)));
     if (!md && action !== 'insert' && !matched.includes('Id')) {
@@ -258,6 +307,7 @@ export function mount(root, ctx) {
     el('map').innerHTML = `
       <datalist id="imp-fields">${usable.map((f) => `<option value="${esc(f.name)}">${esc(f.label)} · ${esc(f.type)}</option>`).join('')}</datalist>
       <h4>Field mapping · ${data.length.toLocaleString()} rows · ${matched.filter(Boolean).length} of ${header.length} columns will be imported</h4>
+      ${action === 'insert' && !md && header.some((h) => /^id$/i.test(String(h).trim())) ? `<div class="note">🔑 Column <b>${esc(header.find((h) => /^id$/i.test(String(h).trim())))}</b> is skipped: Insert creates new records, and Salesforce gives them new Ids. To change the existing records instead, choose <b>Update</b> (or Upsert).</div>` : ''}
       ${needId ? (idCol >= 0
     ? `<div class="${badIds ? 'error-box' : 'ok-box'}">🔑 Record Id column: <b>${esc(header[idCol])}</b> → Id.${badIds ? ` ${badIds} row(s) have a missing or wrong Id; they will be marked Failed and not sent.` : ''}</div>`
     : `<div class="error-box">🔑 ${esc(ACTIONS[action])} needs the record Id. No column was recognised as the Id: type <b>Id</b> in the field box of the column that holds record Ids.</div>`) : ''}
@@ -268,7 +318,7 @@ export function mount(root, ctx) {
     { key: 't', label: 'Type', render: (r, i) => { const f = fields.find((x) => x.name === matched[i]); return esc(f ? f.type + (f.nillable === false && f.createable && !f.defaultedOnCreate && f.type !== 'boolean' ? ' · required' : '') : ''); } },
     { key: 's', label: 'Sample', render: (r, i) => `<span class="${matched[i] ? '' : 'muted'}">${esc((data[0] || [])[i] ?? '')}</span>` },
   ], header.map((h) => ({ h })))}
-      <div class="toolbar"><button class="btn" data-a="check" title="Checks required fields, lengths, numbers, dates, emails, Ids and picklist values against the field definitions. Nothing is saved.">🔍 Check rows first</button><button class="btn primary" data-a="run">▶ Run ${esc(md ? 'deploy' : ACTIONS[action])}</button><button class="btn" data-a="stop">■ Stop</button></div>`;
+      <div class="toolbar"><button class="btn" data-a="check" title="Checks required fields, lengths, numbers, dates, emails, Ids and picklist values against the field definitions. Nothing is saved.">🔍 Check rows first</button>${['insert', 'update'].includes(action) && !md ? '<button class="btn" data-a="dryrun" title="Salesforce saves the first rows for real (validation rules, triggers, flows, duplicate rules) and then undoes everything. Nothing is kept.">🧪 Test run on Salesforce</button>' : ''}<button class="btn primary" data-a="run">▶ Run ${esc(md ? 'deploy' : ACTIONS[action])}</button><button class="btn" data-a="stop">■ Stop</button></div>`;
   }
 
   function convert(f, v) {
@@ -293,7 +343,7 @@ export function mount(root, ctx) {
 
   const currentMap = () => [...root.querySelectorAll('[data-col]')].reduce((m, s) => { m[+s.dataset.col] = resolveField(s.value, fields); return m; }, header.map(() => ''));
   function checkOnly() {
-    const probs = checkRows(header, data, currentMap(), fields, el('action').value);
+    const probs = [...checkRows(header, data, currentMap(), fields, el('action').value), ...fileDupes(header, data, currentMap(), el('action').value, el('ext') ? el('ext').value : '')];
     const idCol = header.findIndex((h) => /^id$/i.test(String(h).trim()));
     const withId = idCol >= 0 ? data.filter((r) => String(r[idCol] || '').trim()).length : 0;
     if (el('action').value === 'insert' && withId) probs.unshift({ row: '', column: header[idCol], problem: `${withId} row(s) already have a record Id: Insert makes copies of them, which duplicate rules usually block. Choose Update to change those records.` });
@@ -301,6 +351,31 @@ export function mount(root, ctx) {
     el('out').innerHTML = probs.length ? `<div class="error-box">🔍 ${probs.length} problem(s) in ${rowsBad} row(s). Nothing was saved. Validation rules, triggers and duplicate rules can still reject rows when you run.</div>
       ${table([{ key: 'row', label: 'Row' }, { key: 'column', label: 'Column' }, { key: 'problem', label: 'Problem' }], probs, { maxRows: 2000 })}`
       : '<div class="ok-box">✅ No problems found in the data. Nothing was saved. Validation rules, triggers and duplicate rules can still reject rows when you run.</div>';
+  }
+
+  // 🧪 Test run: the first rows go through Salesforce for real and are rolled back, so validation rules, triggers,
+  // flows and duplicate rules all answer, and nothing is kept.
+  async function dryRun() {
+    const obj = el('obj').value; const action = el('action').value;
+    const map = currentMap();
+    if (map.some((m) => m === null)) { toast('Fix the unknown field names first', 'bad'); return; }
+    if (action === 'update' && map.indexOf('Id') < 0) { toast('Map the column that holds record Ids to Id', 'bad'); return; }
+    const fmap = Object.fromEntries(fields.map((f) => [f.name, f]));
+    const blanks = el('blanks').checked;
+    const recs = data.slice(0, 200).map((row) => {
+      const rec = { attributes: { type: obj } };
+      map.forEach((f, c) => { if (!f || (f === 'Id' && action === 'insert')) return; const v = convert(fmap[f], row[c] ?? ''); if (v === null && !blanks && f !== 'Id') return; rec[f] = typeof v === 'string' && f === 'Id' ? v.trim() : v; });
+      return rec;
+    });
+    let plan;
+    try { plan = dryRunApex(action, recs); } catch (e) { toast(e.message, 'bad'); return; }
+    el('out').innerHTML = spinner(`Testing ${plan.sent} row(s) on Salesforce (rolled back)…`);
+    try {
+      const out = dryRunResult(await conn.executeAnonymous(plan.apex));
+      const bad = out.filter((x) => !x.ok);
+      el('out').innerHTML = `<div class="${bad.length ? 'error-box' : 'ok-box'}">🧪 Test run on the first ${plan.sent} row(s): <b>${plan.sent - bad.length} would save</b>${bad.length ? `, <b>${bad.length} would fail</b>` : ''}. Everything was rolled back: nothing was saved.${plan.sent < data.length ? ` The other ${(data.length - plan.sent).toLocaleString()} row(s) were not tested.` : ''}</div>
+        ${bad.length ? table([{ key: 'row', label: 'Row' }, { key: 'error', label: 'Salesforce says' }], bad.map((x) => ({ row: x.i + 1, error: x.error })), { maxRows: 500 }) : ''}`;
+    } catch (e) { el('out').innerHTML = errorBox(e); }
   }
 
   // ↩ Undo the last run: delete what was inserted, put back old values of what was updated, undelete what was deleted.
@@ -577,6 +652,7 @@ export function mount(root, ctx) {
     if (a.dataset.a === 'run') run();
     if (a.dataset.a === 'retry') run({ onlyFailed: true });
     if (a.dataset.a === 'check') checkOnly();
+    if (a.dataset.a === 'dryrun') dryRun();
     if (a.dataset.a === 'dupretry') { el('dupes').checked = true; run({ onlyFailed: true }); }
     if (a.dataset.a === 'undo') runUndo();
     if (a.dataset.a === 'stop') { stop = true; toast('Stopping after the batches already sent', 'info'); }

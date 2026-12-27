@@ -1,3 +1,5 @@
+import { buildPackageXml } from './zip.js';
+import { deployFiles } from './automation.js';
 // Code Editor engine: syntax highlighting (Apex, JS, HTML, CSS, XML) and saving code to the
 // org with the Tooling API. No DOM access here, so it can be tested in Node.
 
@@ -123,6 +125,31 @@ export async function savePatch(conn, { kind, id, body }) {
   } catch (e) { return { ok: false, errors: parsePatchError(e.message) }; }
 }
 
+/**
+ * Deploy files for a whole LWC bundle: every resource from the org, with the edited text swapped in. Pure.
+ * The whole bundle goes, because a bundle deploy replaces the bundle (a missing file would be deleted).
+ * resources: [{FilePath:'lwc/x/x.js', Source}]  overrides: Map FilePath -> text
+ */
+export function lwcBundleFiles(resources, overrides, apiVersion) {
+  const name = (String(resources[0]?.FilePath || '').match(/^lwc\/([^/]+)\//) || [])[1];
+  if (!name) throw new Error('Could not tell the component name from its files');
+  const files = resources.map((r) => ({ name: r.FilePath, data: overrides.has(r.FilePath) ? overrides.get(r.FilePath) : (r.Source || '') }));
+  return [...files, { name: 'package.xml', data: buildPackageXml({ LightningComponentBundle: [name] }, apiVersion) }];
+}
+
+/**
+ * Save an LWC the way VS Code does: a Metadata API deploy of the bundle.
+ * The Tooling API PATCH of one file gives wrong compile errors on some orgs (e.g. "No such relation 'Profile' on entity 'User'"
+ * for a valid @salesforce/schema/User.Profile.Name import) even though the same code deploys fine.
+ */
+export async function saveLwcBundle(conn, bundleId, overrides, { checkOnly = false, onStatus } = {}) {
+  const r = await conn.query(`SELECT Id, FilePath, Source FROM LightningComponentResource WHERE LightningComponentBundleId = '${bundleId}'`, { tooling: true });
+  const res = await deployFiles(conn, lwcBundleFiles(r.records || [], overrides, conn.apiVersion), { checkOnly, onStatus, name: 'lwc.zip' });
+  if (/^Succeeded/.test(res.status)) return { ok: true, errors: [] };
+  const errors = [...res.failures.values()].map((p) => { const m = /line:?\s*(\d+)(?:,\s*col(?:umn)?:?\s*(\d+))?/i.exec(p) || []; return { line: Number(m[1]) || 0, col: Number(m[2]) || 0, problem: p }; });
+  return { ok: false, errors: errors.length ? errors : [{ line: 0, col: 0, problem: `Deploy ${res.status}` }] };
+}
+
 export const TEMPLATES = {
   blank: (n) => `public with sharing class ${n} {\n\n}\n`,
   test: (n) => `@IsTest\nprivate class ${n} {\n    @IsTest\n    static void itWorks() {\n        Test.startTest();\n        // call your code here\n        Test.stopTest();\n        Assert.isTrue(true, 'replace with a real assertion');\n    }\n}\n`,
@@ -163,4 +190,141 @@ export function newlineIndent(text, pos, unit = '    ') {
   const cur = text.slice(ls, pos);
   const ind = (cur.match(/^\s*/) || [''])[0];
   return '\n' + ind + (/[{([]\s*$/.test(cur) ? unit : '');
+}
+
+/**
+ * Quick LWC JavaScript checks (suggestions, not errors). Pure. -> [{line, msg}]
+ * html: the component's template, so names used only there are not reported as unused.
+ */
+export function lintLwc(js, html = '') {
+  const src = String(js || ''); const out = [];
+  const lineOf = (i) => src.slice(0, i).split('\n').length;
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, (m) => ' '.repeat(m.length));
+  // Unused imports
+  for (const m of code.matchAll(/^\s*import\s+([\s\S]*?)\s+from\s+['"][^'"]+['"]/gm)) {
+    const names = [];
+    const def = m[1].match(/^\s*([A-Za-z_$][\w$]*)/); if (def && !m[1].trim().startsWith('{')) names.push(def[1]);
+    const br = m[1].match(/\{([^}]*)\}/); if (br) br[1].split(',').map((x) => x.trim().split(/\s+as\s+/).pop()).filter(Boolean).forEach((n) => names.push(n));
+    const rest = code.slice(0, m.index) + code.slice(m.index + m[0].length);
+    for (const n of names) if (!new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(rest) && !new RegExp(`\\b${n}\\b`).test(html)) out.push({ line: lineOf(m.index), msg: `“${n}” is imported but not used.` });
+  }
+  if (!/export\s+default\s+class\s+\w+\s+extends\s+\w+/.test(code)) out.push({ line: 1, msg: 'No “export default class … extends LightningElement”: the component will not load.' });
+  // Writing to an @api property from inside the component
+  const apis = [...code.matchAll(/@api\s+(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
+  const setters = new Set([...code.matchAll(/@api\s+set\s+([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
+  for (const n of new Set(apis)) {
+    if (setters.has(n)) continue;
+    for (const m of code.matchAll(new RegExp(`this\\.${n}\\s*=(?!=)`, 'g'))) out.push({ line: lineOf(m.index), msg: `@api “${n}” is set inside the component; the parent owns it. Copy it to a private property instead.` });
+  }
+  for (const m of code.matchAll(/\bconsole\.(log|debug)\s*\(/g)) out.push({ line: lineOf(m.index), msg: 'console.log left in: remove it before production.' });
+  for (const m of code.matchAll(/\bdebugger\b/g)) out.push({ line: lineOf(m.index), msg: '“debugger” statement left in.' });
+  for (const m of code.matchAll(/\b(document|window)\.(querySelector|getElementById)\s*\(/g)) out.push({ line: lineOf(m.index), msg: `${m[1]}.${m[2]} cannot reach inside components (Lightning Locker / LWS): use this.template.querySelector.` });
+  return out.sort((a, b) => a.line - b.line);
+}
+
+/** Outline of a file: classes, methods, properties and (LWC) @api / handlers, with their line numbers. */
+export function outline(text, lang) {
+  const out = [];
+  const lines = String(text).split('\n');
+  let inBlock = false;
+  lines.forEach((raw, i) => {
+    let l = raw;
+    if (inBlock) { const e = l.indexOf('*/'); if (e < 0) return; l = l.slice(e + 2); inBlock = false; }
+    l = l.replace(/\/\*.*?\*\//g, '');
+    const s = l.indexOf('/*'); if (s >= 0) { inBlock = true; l = l.slice(0, s); }
+    l = l.replace(/\/\/.*$/, '');
+    if (!l.trim()) return;
+    if (lang === 'apex') {
+      let m = l.match(/\b(class|interface|enum)\s+(\w+)/i);
+      if (m && !/\bnew\b/i.test(l)) { out.push({ kind: m[1].toLowerCase(), name: m[2], line: i + 1 }); return; }
+      m = l.match(/^\s*(?:@\w+(?:\([^)]*\))?\s*)*(?:(?:public|private|protected|global|static|override|virtual|abstract|webservice|testmethod|final|with|without|inherited|sharing)\s+)+[\w<>,.[\]\s]+?\s+(\w+)\s*\([^;]*$/i);
+      if (m && !/^\s*(if|for|while|return|new|else)\b/i.test(l)) { out.push({ kind: 'method', name: m[1], line: i + 1 }); return; }
+      // Private by default: "void helper() {" or "Map<Id, X> build(" with no modifier.
+      m = l.match(/^\s*(?:@\w+(?:\([^)]*\))?\s*)*([\w<>,.[\]]+(?:\s*<[^>]*>)?)\s+(\w+)\s*\([^;]*(?:\)\s*\{?)?\s*$/);
+      if (m && !/^(if|for|while|return|new|else|switch|catch|when|throw|try)$/i.test(m[1]) && !/[=;]/.test(l)) { out.push({ kind: 'method', name: m[2], line: i + 1 }); return; }
+      m = l.match(/^\s*(?:trigger)\s+(\w+)\s+on\s+(\w+)/i);
+      if (m) out.push({ kind: 'trigger', name: `${m[1]} on ${m[2]}`, line: i + 1 });
+    } else if (lang === 'js') {
+      let m = l.match(/^\s*@(api|track|wire)\b[^;]*?\b(\w+)\s*[;=(]/);
+      if (m) { out.push({ kind: `@${m[1]}`, name: m[2], line: i + 1 }); return; }
+      m = l.match(/^\s*(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*\([^)]*\)\s*\{\s*$/);
+      if (m && !/^(if|for|while|switch|catch|function)$/.test(m[1])) out.push({ kind: 'method', name: m[1], line: i + 1 });
+      m = l.match(/^\s*export\s+default\s+class\s+(\w+)/);
+      if (m) out.push({ kind: 'class', name: m[1], line: i + 1 });
+    }
+  });
+  return out;
+}
+
+/** Re-indents Apex / JS by brace depth (4 spaces), trims line ends and keeps at most one empty line in a row.
+ *  Strings, comments and the inside of block comments are left as they are. */
+export function formatCode(text, unit = '    ') {
+  let depth = 0; let inBlock = false; let blank = 0;
+  const out = [];
+  for (const raw of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    const t = line.trim();
+    if (!t) { if (++blank <= 1 && out.length) out.push(''); continue; }
+    blank = 0;
+    if (inBlock) { out.push(raw.replace(/\s+$/, '')); if (t.includes('*/')) inBlock = false; continue; }
+    // Count braces outside strings and comments.
+    const code = t.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""').replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '');
+    const opens = (code.match(/[{(]/g) || []).length; const closes = (code.match(/[})]/g) || []).length;
+    const lead = (code.match(/^[})\]]+/) || [''])[0].length;
+    const d = Math.max(0, depth - lead);
+    out.push(unit.repeat(d) + t);
+    depth = Math.max(0, depth + opens - closes);
+    if (/\/\*/.test(code) && !/\*\//.test(code)) inBlock = true;
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return out.join('\n') + '\n';
+}
+
+/** The identifier under position pos. */
+export function wordAt(text, pos) {
+  const s = String(text);
+  let a = pos; let b = pos;
+  while (a > 0 && /\w/.test(s[a - 1])) a--;
+  while (b < s.length && /\w/.test(s[b])) b++;
+  return s.slice(a, b);
+}
+
+/** Open Resource match score: higher is better, -1 is no match. Letters in order, start and word starts weigh more. */
+export function fuzzyScore(q, name) {
+  const a = String(q).toLowerCase(); const b = String(name).toLowerCase();
+  if (!a) return 0;
+  if (b === a) return 1000;
+  if (b.startsWith(a)) return 800 - b.length;
+  const at = b.indexOf(a); if (at >= 0) return 600 - at - b.length;
+  let j = 0; let score = 0;
+  for (let i = 0; i < b.length && j < a.length; i++) if (b[i] === a[j]) { score += (i === 0 || /[_A-Z]/.test(name[i])) ? 10 : 1; j++; }
+  return j === a.length ? score : -1;
+}
+
+export const NEW_TEMPLATES = {
+  trigger: (n, obj) => `trigger ${n} on ${obj} (before insert, before update, after insert, after update) {\n    // Keep logic in a handler class, e.g. ${obj}TriggerHandler.run(Trigger.operationType, Trigger.new, Trigger.oldMap);\n}\n`,
+  page: (n) => `<apex:page>\n    <h1>${n}</h1>\n</apex:page>\n`,
+  component: () => `<apex:component>\n    <!-- attributes and markup -->\n</apex:component>\n`,
+  lwcHtml: () => `<template>\n    <lightning-card title="Hello">\n        <div class="slds-p-around_medium">Hello from LWC</div>\n    </lightning-card>\n</template>\n`,
+  lwcJs: (n) => `import { LightningElement, api } from 'lwc';\n\nexport default class ${n.charAt(0).toUpperCase() + n.slice(1)} extends LightningElement {\n    @api recordId;\n}\n`,
+  lwcMeta: (v) => `<?xml version="1.0" encoding="UTF-8"?>\n<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata">\n    <apiVersion>${v}</apiVersion>\n    <isExposed>true</isExposed>\n    <targets>\n        <target>lightning__RecordPage</target>\n        <target>lightning__AppPage</target>\n        <target>lightning__HomePage</target>\n    </targets>\n</LightningComponentBundle>\n`,
+  auraCmp: () => `<aura:component implements="flexipage:availableForAllPageTypes" access="global">\n    <div class="slds-p-around_medium">Hello from Aura</div>\n</aura:component>\n`,
+};
+
+/** From an anonymous Apex debug log: the lines of the anonymous block that ran (not those inside methods it
+ *  called), and counts of SOQL, DML and the run time. Needs the Apex_code level at FINER or more. */
+export function runFacts(log) {
+  const lines = new Set(); let depth = 0; let soql = 0; let dml = 0; let first = null; let last = null;
+  for (const l of String(log || '').split('\n')) {
+    const p = l.split('|');
+    const t = (l.match(/^\d\d:\d\d:\d\d\.\d+ \((\d+)\)/) || [])[1];
+    if (t) { first ??= +t; last = +t; }
+    const ev = p[1];
+    if (/^(METHOD_ENTRY|CONSTRUCTOR_ENTRY|SYSTEM_METHOD_ENTRY|CODE_UNIT_STARTED)$/.test(ev) && !/execute_anonymous_apex/.test(l)) depth++;
+    else if (/^(METHOD_EXIT|CONSTRUCTOR_EXIT|SYSTEM_METHOD_EXIT|CODE_UNIT_FINISHED)$/.test(ev) && !/execute_anonymous_apex/.test(l)) depth = Math.max(0, depth - 1);
+    else if (ev === 'STATEMENT_EXECUTE' && depth === 0) { const n = +(p[2] || '').replace(/\D/g, ''); if (n) lines.add(n); }
+    if (ev === 'SOQL_EXECUTE_BEGIN') soql++;
+    if (ev === 'DML_BEGIN') dml++;
+  }
+  return { lines, soql, dml, ms: first != null ? Math.round((last - first) / 1e6) : null };
 }

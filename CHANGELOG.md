@@ -5,7 +5,15 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
-## 2.8.18 – Unreleased
+## 2.8.19 – 19 December 2026
+- **Added:** Code Editor for life after the Developer Console: open resource, New…, go to definition, outline, format, run selection, code suggestions for Apex, LWC, Aura, Visualforce and CSS, LWC/VF preview, run one test method.
+- **Added:** Execute Anonymous: debug log returned with the run, run highlighted lines, snippets and history, AI fix next to errors.
+- **Added:** Recycle Bin (restore, export, empty), Files & Attachments preview/rename/delete, Clone user, new trace flag dialog, live Debug Logs.
+- **Added:** AI Assistant chat for any Salesforce question; Home release card.
+- **Fixed:** "No debug log found" in Execute Anonymous; Permission Manager messages when a permission set gives no object access.
+- Full notes: release-notes/SECURITY-RELEASE-2.8.19.md
+
+## 2.8.18 – 15 December 2026
 - **Changed:** Field Creator redesign: one card per field, only the settings each type uses, ranges and hints, status per field.
 - **Added:** Field Creator: Rich Text, Auto Number and Formula fields; Unique, External ID, restricted/sorted picklists, lookup delete behaviour; import from CSV/Excel, export, example template.
 - **Fixed:** Field Creator: optional lookups no longer default to "block deletion"; formula and auto number fields get read-only access; typing no longer lost while fields load.

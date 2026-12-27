@@ -14,8 +14,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DONE = new Set(['Completed', 'Failed', 'Aborted']);
 
 /** Starts an async run. -> job id */
-export async function startRun(conn, classIds) {
-  const id = await conn.tooling('/runTestsAsynchronous/', { method: 'POST', body: { classids: classIds.join(',') } });
+// methods: run only these test methods of the one class in classIds.
+export async function startRun(conn, classIds, methods) {
+  const body = methods && methods.length ? { tests: [{ classId: classIds[0], testMethods: methods }] } : { classids: classIds.join(',') };
+  const id = await conn.tooling('/runTestsAsynchronous/', { method: 'POST', body });
   return String(id).replace(/"/g, '');
 }
 
@@ -147,4 +149,13 @@ export function updateTestHistory(hist, results, keep = 10) {
   }
   const flaky = Object.entries(out).filter(([, h]) => h.includes('P') && h.includes('F')).map(([test, h]) => ({ test, passes: h.filter((x) => x === 'P').length, runs: h.length, last: h.join('') }));
   return { hist: out, flaky };
+}
+
+/** Test method names in a test class: methods marked @isTest or testMethod (comments ignored). */
+export function testMethods(text) {
+  const src = String(text).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const out = [];
+  const re = /(@istest\b(?:\s*\([^)]*\))?|\btestmethod\b)[\s\w]*?\bvoid\s+(\w+)\s*\(/gi;
+  for (let m; (m = re.exec(src));) if (!out.includes(m[2])) out.push(m[2]);
+  return out;
 }

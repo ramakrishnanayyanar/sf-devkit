@@ -1,7 +1,7 @@
 // Salesforce connection layer. Uses the browser's existing Salesforce session
 // (the "sid" cookie) so no password or OAuth setup is needed. Nothing is sent
 // anywhere except directly to the user's own Salesforce org.
-import { parseSplittable, fieldChunks, mergeRecord } from './soqlsplit.js';
+import { parseSplittable, fieldChunks, mergeRecord, expandFields } from './soqlsplit.js';
 import { getPolicy, writeBlockReason, orgBlockReason, hostEnvKind } from './policy.js';
 import { resolveSalesforceUrl } from './security.js';
 
@@ -132,8 +132,10 @@ export class SFConnection {
       try {
         const j = JSON.parse(txt);
         const e = Array.isArray(j) ? j[0] : j;
-        code = e.errorCode || '';
-        msg = (code ? code + ': ' : '') + (e.message || msg);
+        // Invocable actions answer [{errors: [{statusCode, message}], isSuccess: false}]
+        const inner = (e.errors || []).map((x) => [x.statusCode, x.message].filter(Boolean).join(': ')).filter(Boolean).join('; ');
+        code = e.errorCode || (e.errors && e.errors[0] && e.errors[0].statusCode) || '';
+        msg = e.message ? (e.errorCode ? `${e.errorCode}: ` : '') + e.message : inner || `${msg.trim()} - ${txt.slice(0, 300)}`;
       } catch (e) { if (txt) msg += ' - ' + txt.slice(0, 300); }
       if (res.status === 401) msg = 'Session expired or invalid. Open/refresh your Salesforce tab, then click ⟳ here. (' + msg + ')';
       const err = new Error(msg);
@@ -184,6 +186,7 @@ export class SFConnection {
   /** Runs SOQL and follows nextRecordsUrl until done (or max reached). */
   // onProgress(rows, total, step?) — step is {part, parts, done, of} while extra field groups of a split query are read. signal: AbortSignal to stop.
   async query(soql, { tooling = false, all = false, max = 50000, onProgress, signal } = {}) {
+    if (!tooling) soql = await this.expandSoql(soql);
     // Salesforce rejects very long GET URLs (431/414): split long field lists and join the rows by Id.
     if (encodeURIComponent(soql).length > 12000) {
       const p = parseSplittable(soql);
@@ -201,6 +204,14 @@ export class SFConnection {
       if (onProgress) onProgress(records.length, totalSize);
     }
     return { records, totalSize, done: res.done };
+  }
+
+  /** FIELDS(ALL|CUSTOM) with no LIMIT (or one over 200, or for the Bulk API) -> the real field list, so the query works. */
+  async expandSoql(soql, always = false) {
+    if (!/\bFIELDS\s*\(\s*(ALL|CUSTOM)\s*\)/i.test(soql)) return soql;
+    const obj = (String(soql).match(/\sFROM\s+(\w+)/i) || [])[1];
+    if (!obj) return soql;
+    return expandFields(soql, (await this.describe(obj)).fields, always) || soql;
   }
 
   async _querySplit({ fields, object, tail }, opts) {
@@ -430,6 +441,21 @@ export class SFConnection {
     return this.tooling(`/executeAnonymous/?anonymousBody=${encodeURIComponent(code)}`);
   }
 
+  /** executeAnonymous through the Apex SOAP API: no URL length limit, and returns the debug log in the response. */
+  // levels: [[category, level]], e.g. [['Workflow', 'FINER']] for flow steps.
+  async executeAnonymousWithLog(code, levels = [['Apex_code', 'ERROR']]) {
+    const env = `<?xml version="1.0" encoding="utf-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:apex="http://soap.sforce.com/2006/08/apex"><soapenv:Header>`
+      + `<apex:DebuggingHeader>${levels.map(([c, l]) => `<apex:categories><apex:category>${xmlEsc(c)}</apex:category><apex:level>${xmlEsc(l)}</apex:level></apex:categories>`).join('')}<apex:debugLevel>NONE</apex:debugLevel></apex:DebuggingHeader>`
+      + `<apex:SessionHeader><apex:sessionId>${xmlEsc(this.sid)}</apex:sessionId></apex:SessionHeader></soapenv:Header>`
+      + `<soapenv:Body><apex:executeAnonymous><apex:String>${xmlEsc(code)}</apex:String></apex:executeAnonymous></soapenv:Body></soapenv:Envelope>`;
+    const txt = await this.raw(`/services/Soap/s/${this.apiVersion}`, { method: 'POST', blob: env, contentType: 'text/xml; charset=UTF-8', text: true, accept: 'text/xml', headers: { SOAPAction: '""' } });
+    const doc = new DOMParser().parseFromString(txt, 'text/xml');
+    const fault = doc.getElementsByTagName('faultstring')[0];
+    if (fault) throw new Error(fault.textContent);
+    const tag = (n) => doc.getElementsByTagNameNS('*', n)[0]?.textContent ?? '';
+    return { compiled: tag('compiled') === 'true', compileProblem: tag('compileProblem'), success: tag('success') === 'true', exceptionMessage: tag('exceptionMessage'), exceptionStackTrace: tag('exceptionStackTrace'), line: tag('line'), column: tag('column'), debugLog: tag('debugLog') };
+  }
+
   logBody(id) {
     return this.tooling(`/sobjects/ApexLog/${id}/Body`, { text: true });
   }
@@ -438,7 +464,8 @@ export class SFConnection {
    * Makes sure the current user has an active DEVELOPER_LOG trace flag for the
    * next `minutes`. Re-uses an existing flag (keeping its debug level) if present.
    */
-  async ensureTraceFlag(minutes = 60, userId = this.user && this.user.Id) {
+  // flow: true makes sure the flag's level logs flow steps (Workflow = FINER), for replaying a run on the diagram.
+  async ensureTraceFlag(minutes = 60, userId = this.user && this.user.Id, { flow = false } = {}) {
     if (!userId) throw new Error('Current user not known.');
     if (!/^005[a-zA-Z0-9]{12}([a-zA-Z0-9]{3})?$/.test(userId)) throw new Error('Not a user Id.');
     // Your own logs use DEVELOPER_LOG (as the Developer Console does); another user's use USER_DEBUG.
@@ -448,24 +475,33 @@ export class SFConnection {
     const existing = (await this.query(
       `SELECT Id, StartDate, ExpirationDate, DebugLevelId FROM TraceFlag WHERE TracedEntityId = '${userId}' AND LogType = '${logType}'`,
       { tooling: true })).records[0];
+    const flowLevel = async () => {
+      let d = (await this.query(`SELECT Id, Workflow FROM DebugLevel WHERE DeveloperName = 'SF_DevKit'`, { tooling: true })).records[0];
+      if (!d) {
+        return (await this.tooling('/sobjects/DebugLevel/', { method: 'POST', body: { DeveloperName: 'SF_DevKit', MasterLabel: 'SF DevKit', ApexCode: 'FINEST', ApexProfiling: 'INFO', Callout: 'INFO', Database: 'INFO', System: 'DEBUG', Validation: 'INFO', Visualforce: 'INFO', Workflow: 'FINER' } })).id;
+      }
+      if (!/^(FINER|FINEST)$/.test(d.Workflow)) await this.tooling(`/sobjects/DebugLevel/${d.Id}`, { method: 'PATCH', body: { Workflow: 'FINER' } });
+      return d.Id;
+    };
     if (existing) {
       const curExp = existing.ExpirationDate ? new Date(existing.ExpirationDate) : null;
-      if (!curExp || curExp < exp) {
-        await this.tooling(`/sobjects/TraceFlag/${existing.Id}`, {
-          method: 'PATCH', body: { StartDate: now.toISOString(), ExpirationDate: exp.toISOString() },
-        });
+      const body = {};
+      if (!curExp || curExp < exp) Object.assign(body, { StartDate: now.toISOString(), ExpirationDate: exp.toISOString() });
+      if (flow) {
+        const lvl = (await this.query(`SELECT Workflow FROM DebugLevel WHERE Id = '${existing.DebugLevelId}'`, { tooling: true })).records[0];
+        if (!lvl || !/^(FINER|FINEST)$/.test(lvl.Workflow)) body.DebugLevelId = (await flowLevel()) || existing.DebugLevelId;
       }
+      if (Object.keys(body).length) await this.tooling(`/sobjects/TraceFlag/${existing.Id}`, { method: 'PATCH', body });
       return { created: false, expires: curExp && curExp > exp ? curExp : exp };
     }
-    let dl = (await this.query(`SELECT Id FROM DebugLevel WHERE DeveloperName = 'SF_DevKit'`, { tooling: true })).records[0];
-    let dlId = dl && dl.Id;
+    let dlId = flow ? await flowLevel() : ((await this.query(`SELECT Id FROM DebugLevel WHERE DeveloperName = 'SF_DevKit'`, { tooling: true })).records[0] || {}).Id;
     if (!dlId) {
       const r = await this.tooling('/sobjects/DebugLevel/', {
         method: 'POST',
         body: {
           DeveloperName: 'SF_DevKit', MasterLabel: 'SF DevKit',
           ApexCode: 'FINEST', ApexProfiling: 'INFO', Callout: 'INFO', Database: 'INFO',
-          System: 'DEBUG', Validation: 'INFO', Visualforce: 'INFO', Workflow: 'INFO',
+          System: 'DEBUG', Validation: 'INFO', Visualforce: 'INFO', Workflow: flow ? 'FINER' : 'INFO',
         },
       });
       dlId = r.id;

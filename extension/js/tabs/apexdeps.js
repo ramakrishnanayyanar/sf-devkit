@@ -15,7 +15,7 @@ export function depSvg(center, callers, callees) {
     const c = COLORS[d.type] || '#5c5c5c';
     const click = CODE.has(d.type) && !main ? ` data-dep="${esc(d.type)}|${esc(d.id)}|${esc(d.name)}" style="cursor:pointer"` : '';
     return `<g${click}><title>${esc(d.type)}: ${esc(d.name)}</title><rect x="${x}" y="${yy}" width="${W}" height="${H}" rx="6" fill="${main ? c : '#fff'}" stroke="${c}" stroke-width="${main ? 0 : 1.5}"/><rect x="${x}" y="${yy}" width="5" height="${H}" rx="2" fill="${c}"/>
-      <text x="${x + 12}" y="${yy + 19}" font-size="12" fill="${main ? '#fff' : '#181818'}" font-family="system-ui,sans-serif">${esc(d.name.length > 30 ? d.name.slice(0, 29) + '…' : d.name)}</text><text x="${x + W - 6}" y="${yy + 19}" font-size="9" text-anchor="end" fill="${main ? '#fff' : '#747474'}" font-family="system-ui,sans-serif">${esc((d.type || '').replace(/^Apex|Bundle$|Definition/g, ''))}</text></g>`;
+      <text x="${x + 12}" y="${yy + 19}" font-size="12" fill="${main ? '#fff' : '#181818'}" font-family="system-ui,sans-serif">${esc(d.name.length > 26 ? '…' + d.name.slice(-25) : d.name)}</text><text x="${x + W - 6}" y="${yy + 19}" font-size="9" text-anchor="end" fill="${main ? '#fff' : '#747474'}" font-family="system-ui,sans-serif">${esc((d.type || '').replace(/^Apex|Bundle$|Definition/g, ''))}</text></g>`;
   };
   const lines = [
     ...callers.map((d, i) => `<path d="M${X[0] + W},${y(i, callers.length) + H / 2} C${X[0] + W + 60},${y(i, callers.length) + H / 2} ${X[1] - 60},${cy + H / 2} ${X[1]},${cy + H / 2}" fill="none" stroke="#b0adab" stroke-width="1.3" marker-end="url(#dar)"/>`),
@@ -53,13 +53,78 @@ export function mount(root, ctx) {
       const callers = usedBy.records.map((r) => ({ id: r.MetadataComponentId, name: r.MetadataComponentName, type: r.MetadataComponentType })).filter((d) => d.id !== center.id);
       const byType = (a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name);
       callers.sort(byType); callees.sort(byType);
+      // Fields and objects as Object.Field__c, so you know which object they are on.
+      await nameFields(callees);
       rows = [...callers.map((d) => ({ direction: 'Used by', ...d })), ...callees.map((d) => ({ direction: 'Uses', ...d }))];
-      el('out').innerHTML = `<div style="overflow:auto" data-el="svgbox">${depSvg(center, callers, callees)}</div>
+      const isTest = /test/i.test(center.name);
+      el('out').innerHTML = `<div class="cards small" data-el="facts">
+          <div class="card ${callers.length || isTest ? '' : 'warn'}"><div class="v">${callers.length}</div><div class="l">used by${callers.length || isTest ? '' : ' · nothing references it: check dynamic use (🔦), it may be unused'}</div></div>
+          <div class="card"><div class="v">${callees.length}</div><div class="l">uses</div></div>
+          <div class="card" data-el="cov"><div class="v">…</div><div class="l">coverage</div></div>
+          <div class="card" data-el="tests"><div class="v">…</div><div class="l">tests that cover it</div></div></div>
+        <div style="overflow:auto" data-el="svgbox">${depSvg(center, callers, callees)}</div>
         ${rows.length ? '' : '<div class="note">No dependencies found. Dynamic references are not tracked.</div>'}
-        <div class="toolbar"><button class="btn sm" data-a="edit">✏️ Open ${esc(center.name)} in the Code Editor</button></div>
-        ${table([{ key: 'direction', label: '' }, { key: 'type', label: 'Type' }, { key: 'name', label: 'Name', render: (d) => (CODE.has(d.type) ? `<a href="#" data-dep="${esc(d.type)}|${esc(d.id)}|${esc(d.name)}">${esc(d.name)}</a>` : esc(d.name)) }], rows, { maxRows: 2000 })}`;
+        <div class="toolbar"><button class="btn sm" data-a="edit">✏️ Open ${esc(center.name)} in the Code Editor</button>
+          <button class="btn sm" data-a="impact" title="Everything that uses it, and what uses those, up to 4 levels: what a change can break">🎯 Impact of a change</button>
+          <button class="btn sm" data-a="dyn" title="The dependency API misses Type.forName, dynamic SOQL and names in strings: search the code for the name">🔦 Search code for its name</button></div>
+        <div data-el="impact"></div>
+        ${table([{ key: 'direction', label: '' }, { key: 'type', label: 'Type' }, { key: 'name', label: 'Name', render: (d) => (CODE.has(d.type) ? `<a href="#" data-dep="${esc(d.type)}|${esc(d.id)}|${esc(d.name)}">${esc(d.name)}</a>` : d.setup ? `<a href="${esc(conn.lightningUrl + d.setup)}" target="_blank" rel="noopener">${esc(d.name)} ↗</a>` : esc(d.name)) }], rows, { maxRows: 2000 })}`;
       el('out').center = center;
+      coverage(center);
     } catch (e) { el('out').innerHTML = errorBox(e); }
+  }
+
+  async function nameFields(list) {
+    const f = list.filter((d) => d.type === 'CustomField'); const o = list.filter((d) => d.type === 'CustomObject');
+    if (!f.length && !o.length) return;
+    try {
+      const fr = f.length ? (await conn.query(`SELECT Id, DeveloperName, TableEnumOrId FROM CustomField WHERE Id IN ('${f.map((d) => d.id).join("','")}')`, { tooling: true })).records : [];
+      const objIds = [...new Set([...fr.map((r) => r.TableEnumOrId).filter((t) => /^01I/.test(t)), ...o.map((d) => d.id)])];
+      const objs = objIds.length ? (await conn.query(`SELECT Id, DeveloperName, NamespacePrefix FROM CustomObject WHERE Id IN ('${objIds.join("','")}')`, { tooling: true })).records : [];
+      const objName = (t) => { const x = objs.find((r) => r.Id === t || r.Id.slice(0, 15) === String(t).slice(0, 15)); return x ? `${x.NamespacePrefix ? `${x.NamespacePrefix}__` : ''}${x.DeveloperName}__c` : t; };
+      for (const d of f) { const r = fr.find((x) => x.Id.slice(0, 15) === d.id.slice(0, 15)); if (r) { const ob = objName(r.TableEnumOrId); d.name = `${ob}.${r.DeveloperName}__c`; d.setup = `/lightning/setup/ObjectManager/${ob}/FieldsAndRelationships/view`; } }
+      for (const d of o) { d.name = objName(d.id); d.setup = `/lightning/setup/ObjectManager/${d.name}/Details/view`; }
+    } catch { /* names stay as the API gives them */ }
+  }
+  // Coverage of this class and the test classes that cover it.
+  async function coverage(center) {
+    const c = el('cov'); const t = el('tests'); if (!c) return;
+    try {
+      const [agg, by] = await Promise.all([
+        conn.query(`SELECT NumLinesCovered, NumLinesUncovered FROM ApexCodeCoverageAggregate WHERE ApexClassOrTriggerId = '${center.id}'`, { tooling: true }),
+        conn.query(`SELECT ApexTestClass.Name FROM ApexCodeCoverage WHERE ApexClassOrTriggerId = '${center.id}'`, { tooling: true, max: 2000 }),
+      ]);
+      const a = agg.records[0]; const tot = a ? a.NumLinesCovered + a.NumLinesUncovered : 0; const pct = tot ? Math.round((a.NumLinesCovered / tot) * 100) : null;
+      c.className = `card ${pct == null ? '' : pct < 75 ? 'bad' : 'ok'}`;
+      c.innerHTML = `<div class="v">${pct == null ? '—' : `${pct}%`}</div><div class="l">coverage${pct == null ? ' · run tests to see it' : ` · ${a.NumLinesCovered} of ${tot} lines`}</div>`;
+      const names = [...new Set(by.records.map((r) => r.ApexTestClass && r.ApexTestClass.Name).filter(Boolean))].sort();
+      t.innerHTML = `<div class="v">${names.length}</div><div class="l">tests that cover it${names.length ? `: ${names.slice(0, 4).map(esc).join(', ')}${names.length > 4 ? '…' : ''}` : ''}</div>`;
+      t.title = names.join(', ');
+    } catch (e) { c.innerHTML = `<div class="v">—</div><div class="l">coverage: ${esc(e.message)}</div>`; }
+  }
+  // 🎯 Impact: callers of callers (code only), up to 4 levels, so you see everything a change can reach.
+  async function impact(center) {
+    const box = el('impact');
+    box.innerHTML = spinner('Following the callers…');
+    const seen = new Map([[center.id, 0]]); let level = [center]; const found = [];
+    try {
+      for (let depth = 1; depth <= 4 && level.length && found.length < 300; depth++) {
+        const ids = level.map((x) => x.id);
+        const r = await conn.query(`SELECT MetadataComponentId, MetadataComponentName, MetadataComponentType, RefMetadataComponentId FROM MetadataComponentDependency WHERE RefMetadataComponentId IN ('${ids.join("','")}')`, { tooling: true, max: 2000 });
+        const next = [];
+        for (const x of r.records) {
+          if (seen.has(x.MetadataComponentId)) continue;
+          seen.set(x.MetadataComponentId, depth);
+          const d = { id: x.MetadataComponentId, name: x.MetadataComponentName, type: x.MetadataComponentType, depth, via: (level.find((l) => l.id === x.RefMetadataComponentId) || {}).name };
+          found.push(d); if (CODE.has(d.type)) next.push(d);
+        }
+        level = next;
+      }
+      const tests = found.filter((d) => /test/i.test(d.name)).length;
+      box.innerHTML = found.length ? `<div class="warn-box">🎯 A change to <b>${esc(center.name)}</b> can reach <b>${found.length}</b> component(s) up to ${Math.max(...found.map((d) => d.depth))} level(s) away${tests ? `, ${tests} of them tests` : ''}. Run those tests before you deploy.</div>
+        ${table([{ key: 'depth', label: 'Level' }, { key: 'type', label: 'Type' }, { key: 'name', label: 'Name', render: (d) => (CODE.has(d.type) ? `<a href="#" data-dep="${esc(d.type)}|${esc(d.id)}|${esc(d.name)}">${esc(d.name)}</a>` : esc(d.name)) }, { key: 'via', label: 'Through' }], found, { maxRows: 300 })}`
+        : '<div class="ok-box">Nothing else uses it, as far as the dependency API knows.</div>';
+    } catch (e) { box.innerHTML = errorBox(e); }
   }
 
   root.addEventListener('click', (e) => {
@@ -73,6 +138,8 @@ export function mount(root, ctx) {
     }
     if (a === 'csv' && rows.length) download(`apex_deps_${stamp()}.csv`, toCSV(['direction', 'type', 'name', 'id'], rows));
     if (a === 'svg' && el('svgbox')) download(`apex_deps_${el('out').center.name}.svg`, el('svgbox').innerHTML, 'image/svg+xml');
+    if (a === 'impact') { impact(el('out').center); return; }
+    if (a === 'dyn') { ctx.go('search', { q: el('out').center.name }); return; }
     if (a === 'edit') { const c = el('out').center; ctx.go('codeedit', { arg: `${c.type === 'ApexTrigger' ? 'trigger' : 'apex'}:${c.name}` }); }
   });
   el('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') root.querySelector('[data-a="go"]').click(); });
