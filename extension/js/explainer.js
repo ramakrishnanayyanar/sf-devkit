@@ -232,6 +232,16 @@ export const RULES = [
     why: 'The login session used for the deployment is no longer valid.',
     fix: ['Log in again and retry.'],
   })),
+  R(/Unsupported WebVital metrics/i, () => ({
+    title: 'Lightning page-speed message from the browser console (harmless)',
+    why: 'Salesforce\'s own Lightning code logs this when the browser does not report a page-speed (Web Vitals) metric. It is not caused by your code or metadata and does not break the page.',
+    fix: ['Ignore it.', 'If something on the page really fails, look for the first error in the console that is not from b.static.lightning.force.com (your component or a managed package).'],
+  })),
+  R(/\bat [^\n]*\(?https:\/\/[^\s)]*\.(lightning\.force\.com|force\.com|salesforce\.com)[^\s)]*\.js/i, () => ({
+    title: 'JavaScript error on a Lightning page (from the browser console)',
+    why: 'This is a browser (JavaScript) stack trace, not a deployment or Apex error. The lines starting with "at" show where in Salesforce\'s or a component\'s code it happened.',
+    fix: ['Read the first line: it is the real error message; the rest is the stack.', 'Stack lines under b.static.lightning.force.com are Salesforce\'s own code. Look for a line with your component (c/…, or a namespace) to find your code.', 'Turn on Debug Mode for your user (Setup › Debug Mode) to see readable file names, then reload the page.'],
+  })),
   R(/(UNKNOWN_EXCEPTION|An unexpected error occurred)/i, () => ({
     title: 'Salesforce internal error',
     why: 'Salesforce hit an internal error. It is often temporary.',
@@ -251,6 +261,26 @@ export function explain(message, max = 3) {
     }
   }
   return out;
+}
+
+/** Splits pasted text into separate errors: "\\n" written out becomes a line break, and stack lines ("at …") stay with their error. Pure. */
+export function splitErrors(text) {
+  const lines = String(text || '').replace(/(?:\\r)?\\n/g, '\n').split(/\r?\n/);
+  const out = [];
+  for (const l of lines) {
+    if (!l.trim()) { if (out.length && out[out.length - 1].length) out.push([]); continue; }
+    const cont = /^\s/.test(l) || /^at\s/.test(l.trim());
+    if (!out.length || (!cont && out[out.length - 1].length)) out.push([]);
+    out[out.length - 1].push(l);
+  }
+  return out.filter((g) => g.length).map((g) => g.join('\n').trim());
+}
+
+/** First line of an error (the message), and the rest (stack). Pure. */
+export function headOf(err) {
+  const i = err.indexOf('\n');
+  const head = (i < 0 ? err : err.slice(0, i)).replace(/\s+at\s.*$/, '').trim();
+  return { head: head.length > 300 ? `${head.slice(0, 300)}…` : head, rest: i < 0 ? '' : err.slice(i + 1).trim() };
 }
 
 export function explainHtml(message, esc) {

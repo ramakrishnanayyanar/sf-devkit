@@ -47,17 +47,17 @@
           --wood: linear-gradient(180deg, rgba(255,248,238,.55), rgba(255,244,230,.35)), repeating-linear-gradient(97deg, #e2c39c 0 7px, #d8b68c 7px 12px, #e8cba6 12px 19px, #d2ae82 19px 23px); --wt: #3b2414; --wm: #7a5a40; }
         :host(.dark) { --bg: #18181b; --tx: #ececec; --mu: #a1a1aa; --ln: #2a2a2e; --bt: #232327; --bh: #2a1a0e; --ac: #fb923c;
           --wood: linear-gradient(180deg, rgba(22,12,5,.35), rgba(22,12,5,.62)), repeating-linear-gradient(97deg, #7b4a27 0 7px, #6a3d1f 7px 12px, #84522d 12px 19px, #5f361b 19px 23px); --wt: #f6e8d8; --wm: #d9bfa3; }
-        .h { position: fixed; right: -14px; top: ${posY}%; transform: translateY(-50%); z-index: 2147483000; width: 58px; height: 56px; padding: 0 14px 0 4px;
-             background: var(--wood); border: 1px solid var(--ln); border-right: none; border-radius: 16px 0 0 16px; box-shadow: -2px 4px 14px rgba(60,30,10,.25);
+        .h { position: fixed; right: -10px; top: ${posY}%; transform: translateY(-50%); z-index: 2147483000; width: 30px; height: 32px; padding: 0 10px 0 2px;
+             background: var(--wood); border: 1px solid var(--ln); border-right: none; border-radius: 10px 0 0 10px; box-shadow: -2px 4px 14px rgba(60,30,10,.25);
              cursor: grab; opacity: .8; transition: right .15s, opacity .15s; display: flex; align-items: center; touch-action: none; }
         .h:hover, .h.open { right: 0; opacity: 1; }
         .h::before { content: 'SF DevKit'; position: absolute; right: 100%; margin-right: 6px; white-space: nowrap; background: linear-gradient(135deg, #fb923c, #ea580c); color: #fff; ${FONT}; font-weight: 600;
              font-size: 12px; padding: 4px 10px; border-radius: 12px; opacity: 0; pointer-events: none; transition: opacity .15s; box-shadow: 0 4px 12px rgba(234,88,12,.35); }
         .h:hover::before { opacity: 1; } .h.open::before { opacity: 0; }
-        .h svg { width: 46px; height: 46px; animation: bob 3s ease-in-out infinite; }
+        .h svg { width: 28px; height: 28px; animation: bob 3s ease-in-out infinite; }
         @keyframes bob { 50% { transform: translateY(-2px); } }
         @media (prefers-reduced-motion: reduce) { .h svg { animation: none; } }
-        .m { position: fixed; right: 64px; z-index: 2147483001; width: 290px; background: var(--bg); color: var(--tx); border: 1px solid var(--ln); border-radius: 18px;
+        .m { position: fixed; right: 38px; z-index: 2147483001; width: 320px; max-height: calc(100vh - 16px); overflow-y: auto !important; background: var(--bg); color: var(--tx); border: 1px solid var(--ln); border-radius: 18px;
              box-shadow: 0 14px 40px rgba(40,20,5,.3); ${FONT}; padding: 0 10px 10px; display: none; overflow: hidden; }
         .m.open { display: block; }
         .hd { display: flex; align-items: center; gap: 8px; margin: 0 -10px 8px; padding: 10px 12px; background: var(--wood); color: var(--wt); }
@@ -69,6 +69,38 @@
         button.wide { grid-column: 1 / -1; }
         .s { width: 100%; box-sizing: border-box; font: inherit; padding: 7px 9px; border: 1px solid var(--ln); border-radius: 10px; background: var(--bt); color: var(--mu); text-align: left; cursor: text; }
         .s:hover { border-color: var(--ac); }
+        .tb { display: flex; gap: 4px; margin: 0 0 6px; } .tb button { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: inherit; font-weight: 600; background: var(--bt); color: var(--tx); border: 1px solid var(--ln); border-radius: 10px; padding: 5px; cursor: pointer; }
+        .tb button.on { border-color: var(--ac); color: var(--ac); background: var(--bh); }
+        .in { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border: 1px solid var(--ln); border-radius: 10px; background: var(--bg); color: var(--tx); }
+        textarea.in { font: 12px ui-monospace, Menlo, Consolas, monospace; resize: vertical; min-height: 54px; }
+        .u { border: 1px solid var(--ln); border-radius: 10px; padding: 6px 8px; margin-top: 5px; } .u b { display: block; } .u small { color: var(--mu); display: block; overflow-wrap: anywhere; }
+        .u .row { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; } .u .row button { font: inherit; font-size: 12px; background: var(--bt); color: var(--tx); border: 1px solid var(--ln); border-radius: 8px; padding: 3px 7px; cursor: pointer; }
+        .u .row button:hover { border-color: var(--ac); }
+        .qr { max-height: 220px; overflow: auto; margin-top: 6px; border: 1px solid var(--ln); border-radius: 8px; }
+        .qr table { border-collapse: collapse; font-size: 12px; width: max-content; min-width: 100%; } .qr th, .qr td { border-bottom: 1px solid var(--ln); padding: 3px 6px; text-align: left; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+        .qr th { position: sticky; top: 0; background: var(--bt); }
+        .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin-top: 6px; font-size: 12px; } .kv > span:nth-child(odd) { color: var(--mu); font-weight: 600; } .kv > span { overflow-wrap: anywhere; }
+        .kv a, .lk a { color: var(--ac); cursor: pointer; text-decoration: none; } .lk { font-size: 12px; margin-top: 4px; }
+        .ol { margin-top: 4px; } .ol button { display: block; width: 100%; text-align: left; font: inherit; font-size: 12px; background: none; border: none; border-bottom: 1px solid var(--ln); color: var(--tx); padding: 4px 2px; cursor: pointer; } .ol button:hover { color: var(--ac); }
+        .bs { display: grid; gap: 4px; margin-top: 6px; }
+        .cd { border: 1px solid var(--ln); border-radius: 12px; padding: 8px 10px; margin-top: 8px; background: var(--bg); }
+        .ct { font-weight: 700; display: flex; align-items: center; gap: 6px; } .tg { font-size: 10px; font-weight: 700; color: var(--ac); border: 1px solid var(--ac); border-radius: 999px; padding: 0 6px; }
+        .cd .kv { grid-template-columns: 82px 1fr; margin-top: 4px; } .mu { color: var(--mu); }
+        .chs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .ch { font-size: 11px; color: var(--ac) !important; border: 1px solid var(--ln); background: var(--bt); border-radius: 999px; padding: 2px 8px; text-decoration: none; } .ch:hover { border-color: var(--ac); }
+        .bs3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 4px; margin-top: 8px; } .bs3 button.a { text-align: center; }
+        .msg { color: var(--mu); font-size: 12px; margin-top: 5px; } .err { color: #c23934; }
+        .m { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--ac) transparent; overscroll-behavior: contain; }
+        /* Small screens (13" laptops, zoomed pages): tighter spacing so the whole menu fits; it still scrolls if not. */
+        @media (max-height: 860px) {
+          .m { font-size: 12px; padding: 0 8px 8px; } .hd { padding: 6px 10px; margin: 0 -8px 6px; } .hd svg { width: 26px; height: 26px; }
+          .sec { margin: 6px 0 3px; } button.a { padding: 4px 7px; } .g { gap: 3px; } .s { padding: 5px 8px; } .tb button { padding: 3px; }
+          textarea.in { min-height: 40px; } .qr { max-height: 150px; }
+        }
+        @media (max-height: 640px) { .g { grid-template-columns: 1fr 1fr 1fr; } button.wide { grid-column: 1 / -1; } }
+        /* A Quick tab opens in its own column on the left, so the whole menu stays on one screen. */
+        .m.wide { width: 670px; padding-left: 350px; } .m.wide .hd { margin-left: -350px; }
+        .m.wide .qp { position: absolute; left: 10px; width: 330px; bottom: 10px; overflow-y: auto; scrollbar-width: thin; padding-right: 2px; }
+        .m.wide .qp [data-pn] > .in:first-child, .m.wide .qp textarea { margin-top: 0; }
         .f { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; } .f a { color: var(--ac); cursor: pointer; }
       </style>
       <div class="h" role="button" tabindex="0" aria-label="SF DevKit menu" title="SF DevKit (drag to move)">${KIT}</div>
@@ -76,6 +108,13 @@
         <div class="hd">${KIT}<div><b>SF DevKit</b><small data-ctx></small></div></div>
         <button class="s" data-act="search">🔍 Search Setup, metadata, records… <span style="float:right">Ctrl+Shift+K</span></button>
         <div data-rec></div><div data-page></div>
+        <div class="sec">Quick</div>
+        <div class="tb"><button data-pane="obj">🗂 Object</button><button data-pane="users">👤 Users</button><button data-pane="query">🔎 Query</button><button data-pane="org">🏢 Org</button></div>
+        <div class="qp"><div data-pn="obj" hidden><input class="in" data-oq placeholder="Record Id, Id prefix or object name" aria-label="Record Id, Id prefix or object name"><div data-ores></div></div>
+        <div data-pn="org" hidden><div data-orgres></div></div>
+        <div data-pn="users" hidden><input class="in" data-uq placeholder="Name, username, email or alias" aria-label="Search users"><div data-ures></div></div>
+        <div data-pn="query" hidden><textarea class="in" data-qq aria-label="SOQL query" placeholder="SELECT Id, Name FROM Account LIMIT 10"></textarea>
+          <div class="row" style="display:flex;gap:4px;margin-top:4px"><button class="a" data-act="qrun">▶ Run (Ctrl+Enter)</button><button class="a" data-act="qopen">SOQL ↗</button><button class="a" data-act="qexp">Data Export ↗</button></div><div data-qres></div></div></div>
         <div class="sec">Tools</div>
         <div class="g">
           <button class="a" data-tab="export">📤 Data Export</button><button class="a" data-tab="dataimport">📥 Data Import</button>
@@ -117,11 +156,24 @@
         ${flow ? '<button class="a wide" data-tab="flowviz">🌊 Open Flow Visualizer</button>' : ''}
         ${setup ? '<button class="a wide" data-act="otherorg">🔀 Open this Setup page in another org</button>' : ''}</div>` : '';
     }
-    function place() {
-      const r = h.getBoundingClientRect();
-      m.style.top = `${Math.max(8, Math.min(innerHeight - m.offsetHeight - 8, r.top + r.height / 2 - m.offsetHeight / 2))}px`;
+    function layout() {
+      const qp = m.querySelector('.qp');
+      const wide = false; // one vertical column (asked for); the .wide styles stay unused
+      m.classList.toggle('wide', wide);
+      qp.style.top = wide ? `${m.querySelector('.hd').offsetHeight + 8}px` : '';
     }
-    const toggle = (open = !m.classList.contains('open')) => { if (open) draw(); m.classList.toggle('open', open); h.classList.toggle('open', open); if (open) place(); };
+    function place() {
+      layout();
+      // Fit the window's visible height (zoom and small screens): the menu scrolls inside when taller.
+      const vh = Math.round(window.visualViewport?.height || innerHeight);
+      m.style.maxHeight = `${vh - 16}px`;
+      const mh = Math.min(m.offsetHeight, vh - 16);
+      const r = h.getBoundingClientRect();
+      m.style.top = `${Math.max(8, Math.min(vh - mh - 8, r.top + r.height / 2 - mh / 2))}px`;
+    }
+    window.addEventListener('resize', () => { if (m.classList.contains('open')) place(); });
+    window.__sfdkMenu = (open) => toggle(open); // the docked search's "← Menu" 
+    const toggle = (open = !m.classList.contains('open')) => { if (open) { draw(); autoPane(); } m.classList.toggle('open', open); h.classList.toggle('open', open); if (open) place(); };
     // Drag up/down; a click without moving opens the menu.
     let drag = null;
     h.addEventListener('pointerdown', (e) => { drag = { y: e.clientY, moved: false }; h.setPointerCapture(e.pointerId); });
@@ -138,8 +190,178 @@
     h.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggle(false); });
     document.addEventListener('pointerdown', (e) => { if (!e.composedPath().includes(host)) toggle(false); }, true);
+    // ---------- Quick: users (Login as / incognito) and a query, without opening the app ----------
+    const ex = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const get = (path) => new Promise((res, rej) => {
+      if (!alive()) { rej(new Error('SF DevKit was updated. Refresh this page (F5).')); return; }
+      chrome.runtime.sendMessage({ type: 'sfdk-get', path }, (r) => { void chrome.runtime.lastError; r && r.ok ? res(r.data) : rej(new Error((r && r.error) || 'No answer')); });
+    });
+    const soql = (q) => get(`/services/data/{v}/query?q=${encodeURIComponent(q)}`);
+    let pane = '';
+    const showPane = (p) => {
+      pane = pane === p ? '' : p;
+      m.querySelectorAll('[data-pane]').forEach((x) => x.classList.toggle('on', x.dataset.pane === pane));
+      m.querySelectorAll('[data-pn]').forEach((x) => { x.hidden = x.dataset.pn !== pane; });
+      layout();
+      try { if (pane !== 'obj') chrome.storage.local.set({ miniPane: pane }); } catch (e) { /* updated */ }
+      if (pane === 'obj' && !oq.value) { oq.value = recordIdFromUrl() || pageObject() || ''; lookObj(); }
+      if (pane === 'org') loadOrg();
+      const f = pane && m.querySelector({ users: '[data-uq]', query: '[data-qq]', obj: '[data-oq]' }[pane]); if (f) f.focus();
+      place();
+    };
+    // Object opens by itself only on a record page (with that record); elsewhere it stays closed. Other tabs come back as left.
+    let savedPane = '';
+    try { chrome.storage.local.get('miniPane').then((o) => { savedPane = o.miniPane || ''; }); } catch (e) { /* updated */ }
+    function autoPane() {
+      const id = recordIdFromUrl();
+      if (id) { if (oq.value !== id) { oq.value = id; ores.innerHTML = ''; } if (pane !== 'obj') { pane = ''; showPane('obj'); } if (!ores.innerHTML) lookObj(); return; }
+      if (pane === 'obj' || (!pane && savedPane === 'obj')) { pane = 'obj'; showPane('obj'); savedPane = ''; return; } // closes it
+      if (!pane && savedPane) { showPane(savedPane); savedPane = ''; }
+    }
+    // ---------- Quick › Object: record Id, Id prefix or object name → what it is, links and Show all data ----------
+    const pageObject = () => { const o = (location.pathname.match(/\/lightning\/[ro]\/([A-Za-z]\w*)\//) || [])[1]; return o && !/^\w{15,18}$/.test(o) ? o : ''; };
+    let gl = null; // describeGlobal, once per page
+    const globalList = async () => (gl ||= (await get('/services/data/{v}/sobjects/')).sobjects);
+    const oq = m.querySelector('[data-oq]'), ores = m.querySelector('[data-ores]');
+    const setup = (path) => `${location.origin}/lightning/setup/ObjectManager/${path}`;
+    const when = (d, by) => (d ? `${new Date(d).toLocaleString()}${by ? ` (${ex(by)})` : ''}` : '');
+    async function lookObj() {
+      const t = oq.value.trim();
+      if (!t) { ores.innerHTML = ''; return; }
+      ores.innerHTML = '<div class="msg">Looking…</div>';
+      try {
+        const all = await globalList();
+        const isId = /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(t) && /\d/.test(t);
+        let list = isId || /^[a-zA-Z0-9]{3}$/.test(t) ? all.filter((o) => o.keyPrefix && o.keyPrefix === t.slice(0, 3)) : [];
+        if (!list.length && !isId) { const k = t.toLowerCase(); list = all.filter((o) => o.name.toLowerCase() === k || o.label.toLowerCase() === k); if (!list.length) list = all.filter((o) => o.name.toLowerCase().includes(k) || o.label.toLowerCase().includes(k)).slice(0, 10); }
+        if (oq.value.trim() !== t) return;
+        if (!list.length) { ores.innerHTML = '<div class="msg">Nothing matches.</div>'; return; }
+        if (list.length > 1 && !isId) { ores.innerHTML = `<div class="ol">${list.map((o) => `<button data-opick="${ex(o.name)}">${ex(o.label)} <small style="color:var(--mu)">${ex(o.name)}${o.keyPrefix ? ` · ${ex(o.keyPrefix)}` : ''}</small></button>`).join('')}</div>`; place(); return; }
+        const o = list[0];
+        let rec = '';
+        if (isId) {
+          const d = await get(`/services/data/{v}/sobjects/${o.name}/describe`);
+          const has = (n) => d.fields.some((f) => f.name === n);
+          const nameF = (d.fields.find((f) => f.nameField) || {}).name;
+          const ownerRel = d.fields.some((f) => f.name === 'OwnerId' && (f.referenceTo || []).length) ? 'Owner.Name' : '';
+          const cols = ['Id', nameF, has('RecordTypeId') && 'RecordType.Name', has('RecordTypeId') && 'RecordType.DeveloperName', ownerRel, has('CreatedDate') && 'CreatedDate', has('CreatedById') && 'CreatedBy.Name', has('LastModifiedDate') && 'LastModifiedDate', has('LastModifiedById') && 'LastModifiedBy.Name'].filter(Boolean);
+          const r = (await soql(`SELECT ${[...new Set(cols)].join(', ')} FROM ${o.name} WHERE Id = '${t}'`).catch(() => ({ records: [] }))).records[0];
+          const row = (k, v) => (v ? `<span>${k}</span><span>${v}</span>` : '');
+          rec = r ? `<div class="cd"><div class="ct">🧾 Record</div><div class="kv">${row('Name', nameF ? `<b>${ex(r[nameF])}</b>` : '')}
+              ${row('Record type', has('RecordTypeId') ? (r.RecordType ? `${ex(r.RecordType.Name)} <small class="mu">${ex(r.RecordType.DeveloperName)}</small>` : '<span class="mu">Master</span>') : '<span class="mu">Master (no record types on this object)</span>')}
+              ${row('Owner', ex(r.Owner?.Name))}${row('Id', `<a data-ocopy="${ex(r.Id)}" title="Copy">${ex(r.Id)} 📋</a>`)}
+              ${row('Created', r.CreatedDate ? when(r.CreatedDate, r.CreatedBy?.Name) : '')}${row('Modified', r.LastModifiedDate ? when(r.LastModifiedDate, r.LastModifiedBy?.Name) : '')}</div></div>`
+            : '<div class="msg">No record with this Id that you can see.</div>';
+        }
+        const custom = /__(c|mdt|e|x|b)$/.test(o.name);
+        const chip = (href, label) => `<a class="ch" target="_blank" rel="noopener" href="${ex(href)}">${label}</a>`;
+        ores.innerHTML = `<div class="cd"><div class="ct">🗂 ${ex(o.label)} <span class="tg">${custom ? 'Custom' : 'Standard'}</span></div>
+            <div class="kv"><span>API name</span><span><a data-ocopy="${ex(o.name)}" title="Copy">${ex(o.name)} 📋</a></span><span>Key prefix</span><span>${ex(o.keyPrefix || '—')}</span></div>
+            <div class="chs">${chip(setup(`${o.name}/FieldsAndRelationships/view`), 'Fields')}${chip(setup(`${o.name}/RecordTypes/view`), 'Record Types')}${chip(`${location.origin}/lightning/o/${o.name}/list`, 'List view')}${custom ? '' : chip(`https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-${o.name.toLowerCase()}.html`, 'Docs ↗')}</div></div>${rec}
+          <div class="bs3">${isId ? `<button class="a" data-oall="${ex(t)}">🧾 All data</button><button class="a" data-oq2="${ex(o.name)}|${ex(t)}">🔎 Query</button>` : `<button class="a" data-oq3="${ex(o.name)}">🔎 Query ${ex(o.name)}</button>`}<button class="a" data-ometa="${ex(o.name)}">🗂 Fields</button></div>`;
+      } catch (err) { ores.innerHTML = `<div class="msg err">${ex(err.message)}</div>`; }
+      place();
+    }
+    let oTimer = 0;
+    oq.addEventListener('input', () => { clearTimeout(oTimer); oTimer = setTimeout(lookObj, 350); });
+
+    // ---------- Quick › Org: who and where ----------
+    let orgDone = false;
+    async function loadOrg() {
+      const box = m.querySelector('[data-orgres]');
+      if (orgDone) return;
+      box.innerHTML = '<div class="msg">Loading…</div>';
+      try {
+        const o = (await soql('SELECT Id, Name, OrganizationType, InstanceName, IsSandbox, NamespacePrefix, CreatedDate, TrialExpirationDate, LanguageLocaleKey, TimeZoneSidKey FROM Organization')).records[0] || {};
+        const lim = await get('/services/data/{v}/limits').catch(() => null);
+        const api = lim?.DailyApiRequests; const st = lim?.DataStorageMB;
+        const pct = (x) => (x && x.Max ? `${(x.Max - x.Remaining).toLocaleString()} of ${x.Max.toLocaleString()} (${Math.round(((x.Max - x.Remaining) / x.Max) * 100)}%)` : '');
+        box.innerHTML = `<div class="cd" style="margin-top:0"><div class="ct">🏢 ${ex(o.Name)} <span class="tg">${o.IsSandbox ? 'Sandbox' : ex(o.OrganizationType)}</span></div><div class="kv"><span>Org</span><span>${ex(o.Name)}</span><span>Id</span><span>${ex(o.Id)}</span><span>Type</span><span>${ex(o.OrganizationType)}${o.IsSandbox ? ' · Sandbox' : ''}</span>
+          <span>Instance</span><span><a target="_blank" rel="noopener" href="https://status.salesforce.com/instances/${ex(o.InstanceName)}">${ex(o.InstanceName)}</a></span>${o.NamespacePrefix ? `<span>Namespace</span><span>${ex(o.NamespacePrefix)}</span>` : ''}
+          <span>Created</span><span>${when(o.CreatedDate)}</span>${o.TrialExpirationDate ? `<span>Trial ends</span><span>${when(o.TrialExpirationDate)}</span>` : ''}<span>Time zone</span><span>${ex(o.TimeZoneSidKey)}</span>
+          ${api ? `<span>API today</span><span>${pct(api)}</span>` : ''}${st ? `<span>Data storage</span><span>${pct(st)} MB</span>` : ''}</div></div>
+          <div class="chs"><a class="ch" target="_blank" rel="noopener" href="${ex(location.origin)}/lightning/setup/CompanyProfileInfo/home">Company Information</a><a class="ch" data-otab="limits">Org Limits</a><a class="ch" data-otab="health">Org Health</a></div>`;
+        orgDone = true;
+      } catch (err) { box.innerHTML = `<div class="msg err">${ex(err.message)}</div>`; }
+      place();
+    }
+    let uTimer = 0;
+    const uq = m.querySelector('[data-uq]'), ures = m.querySelector('[data-ures]');
+    uq.addEventListener('input', () => {
+      clearTimeout(uTimer);
+      const t = uq.value.trim();
+      if (t.length < 2) { ures.innerHTML = ''; return; }
+      uTimer = setTimeout(async () => {
+        const v = t.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[%_]/g, (c) => `\\${c}`);
+        const like = `'%${v}%'`;
+        ures.innerHTML = '<div class="msg">Searching…</div>';
+        try {
+          const r = await soql(`SELECT Id, Name, Username, Email, Profile.Name, UserRole.Name, IsActive, LastLoginDate FROM User WHERE Name LIKE ${like} OR Username LIKE ${like} OR Email LIKE ${like} OR Alias LIKE ${like} ORDER BY IsActive DESC, Name LIMIT 8`);
+          if (uq.value.trim() !== t) return;
+          ures.innerHTML = r.records.length ? r.records.map((u) => `<div class="u"><b>${ex(u.Name)}${u.IsActive ? '' : ' <span class="err">(inactive)</span>'}</b>
+            <small>${ex(u.Username)}</small><small>${ex(u.Profile?.Name || '')}${u.UserRole?.Name ? ` · ${ex(u.UserRole.Name)}` : ''}</small><small>Id ${ex(u.Id)}</small>
+            <div class="row">${u.IsActive ? `<button data-ula="${ex(u.Id)}">🔑 Login as</button><button data-uli="${ex(u.Id)}" title="New incognito window: your own session here stays as it is">🕶 Incognito</button>` : ''}
+            <button data-uda="${ex(u.Id)}">📋 Details</button><button data-uid="${ex(u.Id)}">Copy Id</button></div></div>`).join('') : '<div class="msg">No user found.</div>';
+        } catch (err) { ures.innerHTML = `<div class="msg err">${ex(err.message)}</div>`; }
+      }, 300);
+    });
+    const qq = m.querySelector('[data-qq]'), qres = m.querySelector('[data-qres]');
+    const cell = (v) => (v && typeof v === 'object' ? (v.Name ?? v.Id ?? JSON.stringify(v).slice(0, 80)) : v);
+    async function runQuery() {
+      const q = qq.value.trim(); if (!q) return;
+      qres.innerHTML = '<div class="msg">Running…</div>';
+      try {
+        const r = await soql(q);
+        const rows = r.records || [];
+        const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))].filter((k) => k !== 'attributes');
+        qres.innerHTML = `<div class="msg">${r.totalSize} row(s)${rows.length < r.totalSize ? `, first ${rows.length} shown` : ''}. Open in SOQL or Data Export to see all.</div>`
+          + (rows.length ? `<div class="qr"><table><tr>${cols.map((c) => `<th>${ex(c)}</th>`).join('')}</tr>${rows.slice(0, 50).map((x) => `<tr>${cols.map((c) => `<td title="${ex(cell(x[c]))}">${ex(cell(x[c]))}</td>`).join('')}</tr>`).join('')}</table></div>` : '');
+      } catch (err) { qres.innerHTML = `<div class="msg err">${ex(err.message)}</div>`; }
+      place();
+    }
+    // Salesforce listens for keys on the page: keep typing in the menu to the menu.
+    m.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.target === qq && (e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runQuery(); }
+      if (e.key === 'Escape') toggle(false);
+    });
+    m.addEventListener('click', (e) => {
+      const pb = e.target.closest('[data-pane]'); if (pb) { showPane(pb.dataset.pane); return; }
+      const oc = e.target.closest('[data-ocopy]');
+      if (oc) { navigator.clipboard.writeText(oc.dataset.ocopy).then(() => note(`Copied ${oc.dataset.ocopy}`)); return; }
+      const ob = e.target.closest('[data-opick],[data-ometa],[data-oall],[data-oq2],[data-oq3],[data-otab]');
+      if (ob) {
+        const d = ob.dataset;
+        if (d.opick) { oq.value = d.opick; lookObj(); return; }
+        toggle(false);
+        if (d.ometa) send({ type: 'sfdk-open', from: location.hostname, tab: 'objects', arg: `obj:${d.ometa}` });
+        if (d.oall) send({ type: 'sfdk-open', from: location.hostname, record: d.oall });
+        if (d.oq2) { const [o2, id2] = d.oq2.split('|'); send({ type: 'sfdk-open', from: location.hostname, tab: 'soql', arg: `rec:${o2}:${id2}` }); }
+        if (d.oq3) { chrome.storage.local.set({ miniQuery: `SELECT FIELDS(STANDARD) FROM ${d.oq3} LIMIT 50` }).then(() => send({ type: 'sfdk-open', from: location.hostname, tab: 'soql', arg: 'q:mini' })); }
+        if (d.otab) send({ type: 'sfdk-open', from: location.hostname, tab: d.otab });
+        return;
+      }
+      const ub = e.target.closest('[data-ula],[data-uli],[data-uda],[data-uid]');
+      if (ub) {
+        if (ub.dataset.uid) { navigator.clipboard.writeText(ub.dataset.uid).then(() => note(`Copied ${ub.dataset.uid}`)); return; }
+        if (ub.dataset.uda) { toggle(false); send({ type: 'sfdk-open', from: location.hostname, tab: 'useraccess', arg: `user:${ub.dataset.uda}` }); return; }
+        const incognito = !!ub.dataset.uli;
+        if (!alive()) { note('SF DevKit was updated. Refresh this page (F5) to use it again.'); return; }
+        chrome.runtime.sendMessage({ type: 'sfdk-loginas', userId: ub.dataset.ula || ub.dataset.uli, incognito }, (r) => { void chrome.runtime.lastError; if (!r || !r.ok) note((r && r.error) || 'Login as did not start.'); });
+        toggle(false); return;
+      }
+      if (e.target.closest('[data-act="qrun"]')) { runQuery(); return; }
+      const qb = e.target.closest('[data-act="qopen"],[data-act="qexp"]');
+      if (qb) {
+        const q = qq.value.trim(); toggle(false);
+        if (!alive()) { note('SF DevKit was updated. Refresh this page (F5) to use it again.'); return; }
+        chrome.storage.local.set({ miniQuery: q }).then(() => send({ type: 'sfdk-open', from: location.hostname, tab: qb.dataset.act === 'qexp' ? 'export' : 'soql', arg: q ? 'q:mini' : undefined }));
+        return;
+      }
+    });
     m.addEventListener('click', (e) => {
       const b = e.target.closest('button, a');
+      if (b && (b.closest('[data-pn]') || b.closest('.tb'))) return; // handled above
       if (!b) return;
       const act = b.dataset.act;
       const id = recordIdFromUrl();
@@ -161,10 +383,10 @@
       if (act === 'files' && id) send({ type: 'sfdk-open', from: location.hostname, tab: 'files', arg: id });
       if (act === 'access' && id) send({ type: 'sfdk-open', from: location.hostname, tab: 'perms', arg: `rec:${recObj}:${id}` });
       if (act === 'pageinfo' && id) send({ type: 'sfdk-open', from: location.hostname, tab: 'pageexplorer', arg: `rec:${recObj}:${id}` });
-      if (act === 'otherorg') (window.__sfdkOpenNav ? window.__sfdkOpenNav('Switch org') : note('Refresh the page to use this.'));
+      if (act === 'otherorg') (window.__sfdkOpenNav ? window.__sfdkOpenNav('Switch org', { side: true }) : note('Refresh the page to use this.'));
       if (act === 'objmgr' && obj) window.open(`${location.origin}/lightning/setup/ObjectManager/${encodeURIComponent(obj)}/Details/view`, '_blank', 'noopener');
       if (act === 'api') (window.__sfdkToggleApiNames || (() => note('Refresh the page to use this.')))();
-      if (act === 'search') (window.__sfdkOpenNav || (() => note('Refresh the page to use search.')))();
+      if (act === 'search') (window.__sfdkOpenNav || (() => note('Refresh the page to use search.')))('', { side: true });
       if (!alive() && ['bug', 'speed', 'guide', 'record'].includes(act)) { note('SF DevKit was updated. Refresh this page (F5) to use it again.'); return; }
       if (act === 'bug') tools().bugReport?.();
       if (act === 'speed') tools().pageSpeed?.();

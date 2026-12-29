@@ -5,13 +5,15 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
-## 2.8.21 – Unreleased
+## 2.8.21 – 28 December 2026
+- **Added:** On-page menu Quick tabs: Object (record type, owner, created/modified), Users (Login as, incognito), Query, Org. Smaller page button; menu fits small screens; search opens on the side.
+- **Added:** Data Export: searchable multi-select field picker for objects with hundreds of fields, filter builder with AND / OR / custom logic, Run shows rows full width, readable dates, SOQL → Data Export button.
 - **Added:** Sharing Settings: edit org-wide defaults; create, edit and delete sharing rules. Access Trace explains why a user can see a record.
-- **Added:** Retirement Radar (read-only scan of features Salesforce is retiring). Duplicate merge shows related records and works on custom objects (children moved, all-or-nothing batch).
-- **Added:** Git pull/merge requests, GitLab, optional delete of components removed in Git. Undo for Permission Manager and Bulk Assign. Role picker on Home. Delete old debug logs.
+- **Added:** Field Creator: Master-Detail type; Read only or Read & edit per profile and permission set.
+- **Added:** Error Explainer: errors split with the stack folded, Ask AI, web search. The AI review box can be edited before sending.
+- **Added:** Retirement Radar, duplicate merge for custom objects (all-or-nothing), My Changes with Restore / Undo links, Git pull/merge requests and GitLab, undo for Permission Manager and Bulk Assign, role picker on Home, delete old debug logs.
 - **Changed:** Object describes cached for 30 minutes; session refresh and one retry on 401.
-- **Fixed:** Help paragraphs breaking into columns.
-- **Security:** Optional host permission gitlab.com, asked only when used. Every write still asks for confirmation (org name in production).
+- **Security:** Optional host permission gitlab.com, asked only when used. Every write asks for confirmation (org name in production). Secrets are checked again in an edited AI question.
 - Full notes: release-notes/SECURITY-RELEASE-2.8.21.md
 
 ## 2.8.20 – 22 December 2026

@@ -113,5 +113,5 @@ export function mount(root, ctx) {
   osearch.addEventListener('input', debounce(drawObjects, 150));
   custom.addEventListener('change', drawObjects);
   loadObjects();
-  return {};
+  return { receive({ arg, object } = {}) { const o = object || (/^obj:[A-Za-z]\w*$/.test(arg || '') ? arg.slice(4) : ''); if (o) openObject(o); } };
 }

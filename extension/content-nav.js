@@ -178,12 +178,20 @@
       .sb { color: #747474; font-size: 11px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .none { padding: 16px; color: #747474; }
       .ft { display: flex; justify-content: space-between; padding: 6px 16px; background: #f6f7f9; color: #747474; font-size: 11px; border-top: 1px solid #eee; }
+      /* Opened from the DevKit side menu: docked on the right like the menu, the page stays usable. */
+      .bg.side { background: transparent; pointer-events: none; padding: 8px 38px 8px 0; justify-content: flex-end; align-items: stretch; }
+      .bg.side .box { pointer-events: auto; width: min(380px, 92vw); display: flex; flex-direction: column; border-radius: 14px; border: 1px solid #e7e2dc; box-shadow: 0 14px 40px rgba(40,20,5,.3); }
+      .bg.side .list { max-height: none; flex: 1; } .bg.side .sb { display: none; } .bg.side .ft { flex-wrap: wrap; gap: 4px; }
+      .bk { cursor: pointer; color: #ea580c; display: none; } .bg.side .bk { display: inline; }
     </style>
     <div class="bg"><div class="box"><input placeholder="Search Setup, objects, Apex, flows, users, records…" spellcheck="false">
-      <div class="list"></div><div class="ft"><span>↑↓ move · Enter open · ${IS_MAC ? '⌘' : 'Ctrl'}+Enter new tab · Esc close</span><span class="st"></span><span>🧰 SF DevKit</span></div></div></div>`;
+      <div class="list"></div><div class="ft"><span>↑↓ move · Enter open · ${IS_MAC ? '⌘' : 'Ctrl'}+Enter new tab · Esc close</span><span class="st"></span><span class="bk" title="Back to the DevKit menu">← Menu</span><span>🧰 SF DevKit</span></div></div></div>`;
     document.documentElement.appendChild(host);
     const p = { bg: root.querySelector('.bg'), input: root.querySelector('input'), list: root.querySelector('.list'), status: root.querySelector('.st'), open: false };
     p.bg.addEventListener('mousedown', (e) => { if (e.target === p.bg) close(); });
+    root.querySelector('.bk').addEventListener('click', () => { close(); window.__sfdkMenu?.(true); });
+    // Docked mode does not cover the page, so a click outside closes it.
+    document.addEventListener('mousedown', (e) => { if (p.open && p.bg.classList.contains('side') && !e.composedPath().includes(host)) close(); }, true);
     p.input.addEventListener('input', debounced);
     p.input.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -196,11 +204,11 @@
     return p;
   }
   function run(it, newTab) { if (!it) return; close(); try { it.run(newTab); } catch (e) { /* ignore */ } }
-  async function openPalette(q = '') {
+  async function openPalette(q = '', { side = false } = {}) {
     if (!pal) pal = buildPalette();
     orgs = await new Promise((r) => chrome.runtime.sendMessage({ type: 'sfdk-orgs' }, (x) => r(chrome.runtime.lastError ? {} : x || {}))).catch(() => ({}));
     if (!setupPages) setupPages = await new Promise((r) => chrome.runtime.sendMessage({ type: 'sfdk-setup-pages' }, (x) => r(chrome.runtime.lastError ? [] : x || []))).catch(() => []);
-    pal.open = true; pal.bg.classList.add('open');
+    pal.open = true; pal.bg.classList.toggle('side', !!side); pal.bg.classList.add('open');
     pal.input.value = typeof q === 'string' ? q : ''; pal.input.focus();
     refresh();
   }

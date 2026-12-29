@@ -103,6 +103,7 @@ export function mount(root, ctx) {
       <label class="chk"><input type="checkbox" data-el="all"> Include deleted/archived (queryAll)</label>
       <select data-el="max" title="How many rows to fetch. Changing it also updates the LIMIT in your query. The table pages through every fetched row.">
         <option value="50000">Up to 50,000 rows</option><option value="200000">Up to 200,000 rows</option><option value="500000">Up to 500,000 rows</option><option value="0">All rows (can be slow)</option></select>
+      <button class="btn" data-a="toexport" title="Open this query in Data Export: pick a format (CSV, Excel, JSON), Bulk export for big data">📤 Data Export</button>
       <button class="btn" data-a="plan">Query plan</button>
       <button class="btn" data-a="builder" title="Pick an object, fields and filters by clicking">🧱 Builder</button>
       <button class="btn" data-a="fmt" title="One clause per line">⇶ Format</button>
@@ -1023,6 +1024,7 @@ export function mount(root, ctx) {
     if (act === 'discard' && confirm('Discard all unsaved changes?')) { discard(); renderRows(); drawEditBar(); }
     if (act === 'undo' && lastSaved && (conn.isProduction || confirm(`Put back the old values of the last save (${lastSaved.size} change(s))?`))) doSave(lastSaved, true);
     if (act === 'plan') plan();
+    if (act === 'toexport') { if (tooling.checked) toast('Data Export uses the normal API: untick Tooling API first.', 'bad'); else if (q.value.trim()) ctx.go('export', { query: q.value.trim() }); }
     if (act === 'aiq') aiQuery();
     if (act === 'builder') {
       const from = (q.value.match(/\bFROM\s+([A-Za-z0-9_]+)/i) || [])[1] || '';

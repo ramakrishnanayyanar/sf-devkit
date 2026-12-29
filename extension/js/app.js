@@ -478,6 +478,12 @@ async function connect(session) {
     else if (rec && state.active === 'export' && state.pageRecord) { state.prefilled.add('export'); ctx.go('export', { query: recordQuery(state.pageRecord) }); }
     else if (rec && state.active === 'pageexplorer') ctx.go('pageexplorer', { object: rec[1], recordId: rec[2] });
     else if (rec && state.active === 'perms') ctx.go('perms', { recordId: rec[2], userId: state.conn.user?.Id, autorun: true }); // start with the logged-in user
+    else if (state.active === 'useraccess' && /^user:005\w{12}(\w{3})?$/.test(arg)) ctx.go('useraccess', { userId: arg.slice(5) });
+    else if (['soql', 'export'].includes(state.active) && arg === 'q:mini') { // a query typed in the on-page menu
+      const { miniQuery } = await chrome.storage.local.get('miniQuery').catch(() => ({}));
+      chrome.storage.local.remove('miniQuery').catch(() => {});
+      if (miniQuery) ctx.go(state.active, state.active === 'soql' ? { query: String(miniQuery).slice(0, 20000), autorun: true } : { query: String(miniQuery).slice(0, 20000) });
+    }
     else ctx.go(state.active, { arg });
   }
 }

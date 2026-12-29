@@ -27,6 +27,11 @@ export const TYPE_SPEC = {
   Lookup: { label: 'Lookup Relationship', required: true, opts: [{ key: 'ReferenceTo', label: 'Related to', kind: 'object', req: true, hint: 'Object API name, e.g. Account' },
     { key: 'RelationshipLabel', label: 'Related list label', kind: 'text', hint: 'Shown on the related object (default: the field label)' },
     { key: 'DeleteConstraint', label: 'If the related record is deleted', kind: 'select', options: [['SetNull', 'Clear this field'], ['Restrict', 'Don’t allow the deletion']], def: 'SetNull', hint: 'Required lookups always block the deletion' }] },
+  MasterDetail: { label: 'Master-Detail Relationship', opts: [{ key: 'ReferenceTo', label: 'Master (parent) object', kind: 'object', req: true, hint: 'Object API name, e.g. Account. The object must have no records yet, or create a lookup and convert it.' },
+    { key: 'RelationshipLabel', label: 'Related list label', kind: 'text', hint: 'Shown on the master object (default: the field label)' },
+    { key: 'SecondMaster', label: 'This is the second master-detail on the object', kind: 'bool', hint: 'Junction objects: the first master-detail is the primary one' },
+    { key: 'Reparentable', label: 'Allow reparenting', kind: 'bool' },
+    { key: 'WriteNeedsRead', label: 'Edit needs only Read access on the master', kind: 'bool', def: 'yes', hint: 'Off = users need Read/Write on the master to add or edit detail records' }] },
   AutoNumber: { label: 'Auto Number', opts: [{ key: 'DisplayFormat', label: 'Display format', kind: 'text', req: true, def: 'A-{0000}', hint: 'Must include {0}, e.g. INV-{YYYY}-{0000}' }, { key: 'ExternalId', label: 'External ID', kind: 'bool' }] },
   Formula: { label: 'Formula', opts: [{ key: 'ReturnType', label: 'Return type', kind: 'select', req: true, def: 'Text', options: ['Text', 'Number', 'Currency', 'Percent', 'Checkbox', 'Date', 'DateTime'].map((t) => [t, t]) },
     { key: 'Formula', label: 'Formula', kind: 'area', req: true, hint: 'e.g. Amount__c * 0.1' },
@@ -36,12 +41,12 @@ export const TYPE_SPEC = {
 export const TYPES = Object.keys(TYPE_SPEC);
 // The first 11 keep the old order, so rows pasted without a header still line up.
 export const COLUMNS = ['Label', 'ApiName', 'Type', 'Length', 'Decimals', 'Values', 'ReferenceTo', 'Required', 'Default', 'HelpText', 'Description',
-  'Unique', 'ExternalId', 'VisibleLines', 'Restricted', 'Sorted', 'DeleteConstraint', 'RelationshipLabel', 'DisplayFormat', 'ReturnType', 'Formula', 'BlankAsZero', 'Access'];
+  'Unique', 'ExternalId', 'VisibleLines', 'Restricted', 'Sorted', 'DeleteConstraint', 'RelationshipLabel', 'DisplayFormat', 'ReturnType', 'Formula', 'BlankAsZero', 'Access', 'SecondMaster', 'Reparentable', 'WriteNeedsRead'];
 
 // "Long Text Area", "Rich text", "Auto number", "Multi-select picklist" -> the type keys above.
 const ALIAS = { longtext: 'LongTextArea', textarealong: 'LongTextArea', richtext: 'Html', richtextarea: 'Html', textarearich: 'Html', html: 'Html',
   multiselect: 'MultiselectPicklist', multiselectpicklist: 'MultiselectPicklist', picklistmultiselect: 'MultiselectPicklist', datetime: 'DateTime',
-  lookuprelationship: 'Lookup', autonumber: 'AutoNumber', url: 'Url', checkbox: 'Checkbox', boolean: 'Checkbox' };
+  lookuprelationship: 'Lookup', masterdetail: 'MasterDetail', masterdetailrelationship: 'MasterDetail', md: 'MasterDetail', autonumber: 'AutoNumber', url: 'Url', checkbox: 'Checkbox', boolean: 'Checkbox' };
 export function typeOf(t) {
   const k = String(t || 'Text').toLowerCase().replace(/[^a-z]/g, '');
   return TYPES.find((x) => x.toLowerCase() === k) || ALIAS[k] || String(t || '').trim();
@@ -139,6 +144,11 @@ export function fieldXml(r) {
     // A required lookup cannot be cleared, so Salesforce only allows Restrict for it.
     tags.push(['referenceTo', o('ReferenceTo')], ['relationshipName', rel.slice(0, 40)], ['relationshipLabel', (o('RelationshipLabel') || String(r.Label)).slice(0, 40)], ['deleteConstraint', required ? 'Restrict' : (o('DeleteConstraint') === 'Restrict' ? 'Restrict' : 'SetNull')]);
   }
+  if (t === 'MasterDetail') {
+    const rel = name.replace(/__c$/, '');
+    tags.push(['referenceTo', o('ReferenceTo')], ['relationshipName', rel.slice(0, 40)], ['relationshipLabel', (o('RelationshipLabel') || String(r.Label)).slice(0, 40)],
+      ['relationshipOrder', yes(r.SecondMaster) ? 1 : 0], ['reparentableMasterDetail', yes(o('Reparentable')) ? 'true' : 'false'], ['writeRequiresMasterRead', yes(o('WriteNeedsRead')) ? 'true' : 'false']);
+  }
   if (t === 'AutoNumber') tags.push(['displayFormat', o('DisplayFormat')]);
   if (t === 'Formula') {
     const rt = o('ReturnType') || 'Text';
@@ -155,6 +165,8 @@ export function fieldXml(r) {
 
 /** Salesforce keeps formula and auto number fields read-only: they can be given read access, never edit. */
 export const readOnlyType = (r) => ['Formula', 'AutoNumber'].includes(r.Type);
+/** Master-detail fields take their access from the master record: Salesforce allows no field permissions on them. */
+export const inheritsAccess = (r) => r.Type === 'MasterDetail';
 
 /** <CustomObject> header tags for a new object. o: {label, plural, nameLabel, nameType: 'Text'|'AutoNumber', format, sharing} */
 export function objectXml(o) {
@@ -175,13 +187,13 @@ export function fieldPackage(object, rows, apiVersion, newObject = null) {
 }
 
 /** ObjectPermissions records for a new object. */
-export function objectPermissionRecords(object, parentIds) {
-  return parentIds.map((pid) => ({ attributes: { type: 'ObjectPermissions' }, ParentId: pid, SobjectType: object, PermissionsRead: true, PermissionsCreate: true, PermissionsEdit: true, PermissionsDelete: true, PermissionsViewAllRecords: false, PermissionsModifyAllRecords: false }));
+export function objectPermissionRecords(object, parentIds, { edit = true } = {}) {
+  return parentIds.map((pid) => ({ attributes: { type: 'ObjectPermissions' }, ParentId: pid, SobjectType: object, PermissionsRead: true, PermissionsCreate: edit, PermissionsEdit: edit, PermissionsDelete: edit, PermissionsViewAllRecords: false, PermissionsModifyAllRecords: false }));
 }
 
 /** FieldPermissions records giving the new fields to permission sets / profiles (PermissionSet ids). */
 export function fieldPermissionRecords(object, rows, parentIds, { edit = true } = {}) {
-  return parentIds.flatMap((pid) => rows.filter((r) => !(yes(r.Required) && TYPE_SPEC[r.Type]?.required)) // required fields always get access
+  return parentIds.flatMap((pid) => rows.filter((r) => !(yes(r.Required) && TYPE_SPEC[r.Type]?.required) && !inheritsAccess(r)) // required and master-detail fields always get access
     .map((r) => ({ attributes: { type: 'FieldPermissions' }, ParentId: pid, SobjectType: object, Field: `${object}.${r.ApiName || apiNameOf(r.Label)}`, PermissionsRead: true, PermissionsEdit: edit && !readOnlyType(r) })));
 }
 
@@ -193,7 +205,7 @@ export function fieldsPackage(objects, rows, apiVersion) {
 }
 
 /** How a new field sits on a page layout. */
-export const layoutBehavior = (r) => (readOnlyType(r) ? 'Readonly' : TYPE_SPEC[r.Type]?.required && yes(r.Required) ? 'Required' : 'Edit');
+export const layoutBehavior = (r) => (readOnlyType(r) ? 'Readonly' : (TYPE_SPEC[r.Type]?.required && yes(r.Required)) || inheritsAccess(r) ? 'Required' : 'Edit');
 
 /**
  * Adds fields to a layout's Metadata (Tooling API JSON) and returns a copy. Pure.

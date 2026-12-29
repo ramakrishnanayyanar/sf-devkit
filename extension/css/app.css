@@ -1017,3 +1017,52 @@ tr.row-warn td { background: color-mix(in srgb, #d97706 9%, transparent); }
 .drop-on { outline: 3px dashed var(--accent, #e8752a); outline-offset: -6px; border-radius: 12px; }
 .ced-gut .ran { color: #fff; background: #0b5cab; border-radius: 3px; padding: 0 3px; opacity: 1; }
 p.mini { display: block; } /* .mini is inline-flex for chips; a paragraph with code or links inside must wrap as text */
+/* Data Export: compact field list, segmented field picks, grouped toolbar */
+.ex-seg { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 6px 0 4px; }
+.ex-seg button { flex: 1; font: inherit; font-size: 12px; padding: 5px 4px; border: 0; background: var(--panel); color: var(--text); cursor: pointer; }
+.ex-seg button + button { border-left: 1px solid var(--line); } .ex-seg button:hover { background: var(--brand-2); }
+.ex-fl .oitem { flex-direction: row; align-items: center; gap: 8px; padding: 5px 10px; }
+.ex-fl .oitem .fl { flex: 1 0 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ex-fl .oitem small { max-width: 34%; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-fl .oitem em { flex-shrink: 0; font-style: normal; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
+.ex-fl .oitem.on { background: var(--brand-2); }
+.ex-tb { align-items: center; flex-wrap: wrap; row-gap: 6px; }
+.ex-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+.ex-more { position: relative; } .ex-more > summary { list-style: none; cursor: pointer; } .ex-more > summary::-webkit-details-marker { display: none; }
+.ex-menu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 230px; display: grid; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,.15); }
+.ex-menu .btn { justify-content: flex-start; text-align: left; width: 100%; }
+
+/* Data Export v2: everything on top, results full width below */
+.ex-top { padding: 12px 14px; margin-bottom: 12px; }
+.ex-r1 { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(160px, 1fr) minmax(220px, 1.4fr); gap: 10px; align-items: end; margin-bottom: 10px; }
+.ex-r1 select[data-el="lv"] { align-self: end; } .ex-saved { margin: 0; }
+.ex-lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+div.ex-lbl { flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+div.ex-lbl .ex-seg { margin: 0 0 0 auto; width: auto; } div.ex-lbl .ex-seg button { flex: none; padding: 3px 12px; }
+.ex-pick { position: relative; margin-bottom: 10px; }
+.ex-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-height: 42px; max-height: 132px; overflow: auto; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); cursor: text; }
+.ex-chips:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-2); }
+.ex-chip { display: inline-flex; align-items: center; gap: 3px; font: 12px var(--mono); background: var(--brand-2); color: var(--text); border: 1px solid var(--line); border-radius: 999px; padding: 2px 4px 2px 9px; }
+.ex-chip button { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 3px; border-radius: 50%; } .ex-chip button:hover { color: var(--bad); background: var(--bad-bg); }
+.ex-chipmore { font: inherit; font-size: 12px; border: 1px dashed var(--line); background: none; border-radius: 999px; padding: 2px 9px; cursor: pointer; color: var(--brand); }
+.ex-fin { flex: 1; min-width: 220px; border: 0; outline: 0; background: transparent; font: inherit; padding: 5px 2px; color: var(--text); }
+.ex-dd { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); max-height: 340px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 14px 34px rgba(0,0,0,.18); }
+.ex-ddh { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); } .ex-ddh .muted { flex: 1; }
+.ex-dd .oitem { flex-direction: row; align-items: center; gap: 10px; padding: 5px 12px; }
+.ex-dd .oitem .fl { flex: 1 1 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ex-dd .oitem small { flex: 1 1 35%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-dd .oitem em { flex-shrink: 0; font-style: normal; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; }
+.ex-dd .oitem.on { background: var(--brand-2); }
+.ex-res { min-height: 200px; }
+@media (max-width: 900px) { .ex-r1 { grid-template-columns: 1fr; } }
+.ex-n { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 11px; margin-right: 6px; }
+.ex-top .ex-lbl > span:first-child { color: var(--text); font-size: 13px; }
+.ex-fb { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) minmax(160px, 1.4fr) auto; gap: 8px; margin: 4px 0 8px; }
+@media (max-width: 900px) { .ex-fb { grid-template-columns: 1fr 1fr; } }
+.ex-fl2 { display: grid; gap: 4px; margin: 0 0 6px; }
+.ex-frow { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.ex-frow > span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .ex-frow code { background: var(--brand-2); padding: 1px 6px; border-radius: 6px; }
+.ex-fi { display: inline-grid; place-items: center; min-width: 22px; height: 22px; border-radius: 6px; background: var(--brand-2); color: var(--brand); font-size: 12px; }
+.ex-logic { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; } .ex-logic .ex-seg { margin: 0; width: auto; } .ex-logic .ex-seg button { flex: none; padding: 3px 12px; }
+.ex-logic .input { width: 220px; } .ex-seg button.on { background: var(--brand); color: #fff; }
+.bad-t { color: var(--bad); }

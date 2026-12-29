@@ -1,5 +1,6 @@
 import { $, esc, flattenRecord, columnsOf, toCSV, download, stamp, spinner, errorBox, table, debounce, toast, load, save, copyText } from '../util.js';
 import { downloadXlsx, toTSV } from '../xlsx.js';
+import { OPS, condition, composeWhere, readable } from '../exportui.js';
 import { attachSuggest } from '../suggest.js';
 import { countQuery, exportPlan, selectFieldCount } from '../bulkquery.js';
 import { deleteWithDialog } from '../massdelete-ui.js';
@@ -10,40 +11,57 @@ export function mount(root, ctx) {
   let fields = [];
   root.innerHTML = `
     <div class="pane-head"><h2>📤 Data Export</h2><p class="sub">Pick an object and fields, add filters, and export to Excel or CSV. Field names are suggested as you type (Ctrl+Space). Handles large exports with paging.</p></div>
-    <div class="split">
-      <div class="side">
-        <input class="input" list="ex-objs" data-el="objq" placeholder="Search objects… (e.g. Account)"><datalist id="ex-objs"></datalist>
+    <div class="card ex-top">
+      <div class="ex-r1">
+        <label class="ex-lbl"><span><b class="ex-n">1</b> Object</span><input class="input" list="ex-objs" data-el="objq" placeholder="Search objects… (e.g. Account)"></label><datalist id="ex-objs"></datalist>
         <select data-el="obj" hidden><option value=""></option></select>
         <select data-el="lv" class="input" hidden title="Use the filters and columns of one of this object's list views"><option value="">📋 From a list view…</option></select>
-        <div class="row"><select data-el="saved" class="grow"><option value="">⭐ Saved exports…</option></select><button class="btn sm" data-a="savex" title="Save this export">⭐</button><button class="btn sm ghost" data-a="delx" title="Delete saved export">🗑</button></div>
-        <input class="input" placeholder="Filter fields…" data-el="ff">
-        <div class="row"><button class="btn sm" data-a="all">All</button><button class="btn sm" data-a="custom">Custom</button><button class="btn sm" data-a="standard">Standard</button><button class="btn sm" data-a="common">Common</button><button class="btn sm" data-a="none">None</button></div>
-        <div class="olist" data-el="flist"></div>
+        <div class="row ex-saved"><select data-el="saved" class="grow"><option value="">⭐ Saved exports…</option></select><button class="btn sm" data-a="savex" title="Save this export">⭐</button><button class="btn sm ghost" data-a="delx" title="Delete saved export">🗑</button></div>
+      </div>
+      <div class="ex-lbl"><span><b class="ex-n">2</b> Fields</span> <span class="muted mini" data-el="fcount"></span>
+        <span class="ex-seg" role="group" aria-label="Quick pick"><button data-a="all">All</button><button data-a="custom">Custom</button><button data-a="standard">Standard</button><button data-a="common">Common</button><button data-a="none">Clear</button></span></div>
+      <div class="ex-pick">
+        <div class="ex-chips" data-el="chips"><input class="ex-fin" data-el="ff" placeholder="Type to add fields (name or label)… ↓ to browse" autocomplete="off" aria-label="Add fields"></div>
+        <div class="ex-dd" data-el="flist" hidden></div>
       </div>
       <div class="main-col">
+        <div class="ex-lbl"><span><b class="ex-n">3</b> Filter <span class="muted mini">(optional)</span></span></div>
+        <div class="ex-fb">
+          <input class="input" list="ex-fbf" data-el="fbf" placeholder="Field" aria-label="Filter field"><datalist id="ex-fbf"></datalist>
+          <select class="input" data-el="fbo" aria-label="Operator">${OPS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+          <input class="input" data-el="fbv" list="ex-fbvl" placeholder="Value" aria-label="Value"><datalist id="ex-fbvl"></datalist>
+          <button class="btn" data-a="fbadd">＋ Add filter</button>
+        </div>
+        <div class="ex-flt" data-el="flt"></div>
         <div class="form-grid">
-          <label class="wide">WHERE <input class="input" data-el="where" placeholder="CreatedDate = LAST_N_DAYS:30 AND Industry = 'Banking'"></label>
+          <label class="wide">WHERE <span class="muted mini">(built from the filters above, or type your own)</span> <input class="input" data-el="where" placeholder="CreatedDate = LAST_N_DAYS:30 AND Industry = 'Banking'"></label>
           <label>ORDER BY <input class="input" data-el="order" placeholder="CreatedDate DESC"></label>
           <label>LIMIT <input class="input" data-el="limit" type="number" min="1" placeholder="(none)"></label>
           <label class="chk"><input type="checkbox" data-el="deleted"> Include deleted / archived</label>
         </div>
-        <textarea class="code" rows="4" data-el="soql" spellcheck="false"></textarea>
-        <div class="toolbar">
-          <button class="btn primary" data-a="xlsx">⬇ Export Excel</button>
-          <button class="btn" data-a="export">⬇ Export CSV</button>
-          <button class="btn" data-a="bulk" title="For big exports (tens of thousands of rows or hundreds of fields): Salesforce builds the CSV with the Bulk API 2.0 and it is written straight to a file. Few API calls, no field limit.">⚡ Bulk CSV (large)</button>
-          <button class="btn" data-a="copyxl" title="Copy the rows as cells for pasting into Excel">📋 Copy for Excel</button>
-          <button class="btn" data-a="preview">Preview 20 rows</button>
-          <button class="btn" data-a="tosoql">Open in SOQL tab</button>
-          <button class="btn danger" data-a="delmatch" title="Delete every record this query matches (WHERE and LIMIT apply). Asks for the org name first.">🗑 Delete matching</button>
+        <div class="ex-lbl"><span><b class="ex-n">4</b> Run &amp; export <span class="muted mini">(the query below is built for you; you can edit it)</span></span></div>
+        <textarea class="code" rows="3" data-el="soql" spellcheck="false"></textarea>
+        <div class="toolbar ex-tb">
+          <button class="btn primary" data-a="show" title="Run the query and show the rows here (up to 2,000), then export them (Ctrl/⌘ + Enter)">▶ Run</button>
+          <span class="ex-sep" aria-hidden="true"></span>
+          <span class="muted mini">Export all rows:</span>
+          <button class="btn" data-a="xlsx">⬇ Excel</button>
+          <button class="btn" data-a="export">⬇ CSV</button>
+          <button class="btn" data-a="bulk" title="For big exports (tens of thousands of rows or hundreds of fields): Salesforce builds the CSV with the Bulk API 2.0 and it is written straight to a file. Few API calls, no field limit.">⚡ Bulk CSV</button>
+          <details class="ex-more"><summary class="btn">More ▾</summary><div class="ex-menu">
+            <button class="btn ghost" data-a="copyxl" title="Copy the rows as cells for pasting into Excel">📋 Copy for Excel</button>
+            <button class="btn ghost" data-a="preview">👁 Preview 20 rows</button>
+            <button class="btn ghost" data-a="tosoql">🔎 Open in SOQL tab</button>
+            <button class="btn ghost danger" data-a="delmatch" title="Delete every record this query matches (WHERE and LIMIT apply). Asks for the org name first.">🗑 Delete matching records…</button>
+          </div></details>
           <span class="muted" data-el="info"></span>
         </div>
         <div class="muted mini" data-el="limitnote"></div>
-        <div data-el="out"></div>
-        <h3>Preview</h3>
-        <div data-el="preview"><p class="muted">Pick an object to see the first rows here.</p></div>
       </div>
-    </div>`;
+    </div>
+    <div data-el="out"></div>
+    <h3 data-el="ptitle">Preview</h3>
+    <div data-el="preview" class="ex-res"><p class="muted">Pick an object to see the first rows here.</p></div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
   const COMMON = ['Id', 'Name', 'OwnerId', 'CreatedDate', 'CreatedById', 'LastModifiedDate', 'LastModifiedById', 'RecordTypeId'];
   // Bulk field choices add LIMIT 200 when the LIMIT box is empty, so a wide query stays small.
@@ -96,11 +114,65 @@ export function mount(root, ctx) {
       <div class="toolbar"><button class="btn primary sm" data-a="bulk">⚡ Run it now as Bulk CSV</button><button class="btn sm" data-a="export">⬇ CSV</button><button class="btn sm" data-a="xlsx">⬇ Excel</button></div></div>`;
   });
 
+  // Field picker: chosen fields as chips, a search box that drops down the matching fields (fine for objects with 700+ fields).
+  const DD_MAX = 200, CHIP_MAX = 40;
+  let ddOpen = false, chipsAll = false;
+  const matches = () => { const q = el('ff').value.trim().toLowerCase(); return fields.filter((f) => !q || f.name.toLowerCase().includes(q) || f.label.toLowerCase().includes(q)); };
   function drawFields() {
-    const q = el('ff').value.toLowerCase();
-    el('flist').innerHTML = fields.filter((f) => !q || f.name.toLowerCase().includes(q) || f.label.toLowerCase().includes(q))
-      .map((f) => `<label class="oitem frow"><span><input type="checkbox" data-f="${esc(f.name)}" ${f._on ? 'checked' : ''}> <b>${esc(f.label)}</b></span><small>${esc(f.name)} · ${esc(f.type)}</small></label>`).join('');
+    const on = fields.filter((f) => f._on);
+    const shown = chipsAll ? on : on.slice(0, CHIP_MAX);
+    const box = el('chips'), input = el('ff');
+    box.querySelectorAll('.ex-chip, .ex-chipmore').forEach((c) => c.remove());
+    input.insertAdjacentHTML('beforebegin', shown.map((f) => `<span class="ex-chip" title="${esc(f.label)} · ${esc(f.type)}">${esc(f.name)}<button data-unf="${esc(f.name)}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join('')
+      + (on.length > shown.length ? `<button class="ex-chipmore" data-a="chipsall">+${on.length - shown.length} more</button>` : ''));
+    input.placeholder = on.length ? 'Add more fields…' : 'Type to add fields (name or label)… ↓ to browse';
+    countFields();
+    const dd = el('flist');
+    dd.hidden = !ddOpen || !fields.length;
+    if (dd.hidden) return;
+    const m = matches(), q = el('ff').value.trim();
+    const off = m.filter((f) => !f._on).length;
+    dd.innerHTML = `<div class="ex-ddh"><span class="muted mini">${m.length.toLocaleString()} field${m.length === 1 ? '' : 's'}${q ? ` match “${esc(q)}”` : ''}${m.length > DD_MAX ? ` · first ${DD_MAX} shown, type to narrow` : ''}</span>
+        ${q && off ? `<button class="btn sm" data-a="addmatch">＋ Add all ${off.toLocaleString()}</button>` : ''}<button class="btn sm ghost" data-a="ddclose">Done</button></div>`
+      + (m.slice(0, DD_MAX).map((f) => `<label class="oitem frow${f._on ? ' on' : ''}" title="${esc(f.label)} · ${esc(f.name)} · ${esc(f.type)}"><input type="checkbox" data-f="${esc(f.name)}" ${f._on ? 'checked' : ''}><span class="fl">${esc(f.label)}</span><small>${esc(f.name)}</small><em>${esc(f.type)}</em></label>`).join('') || '<p class="muted mini" style="padding:8px">No field matches.</p>');
   }
+  const openDd = (v = true) => { if (ddOpen !== v) { ddOpen = v; drawFields(); } };
+  el('ff').addEventListener('focus', () => openDd(true));
+  el('ff').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { openDd(false); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); openDd(true); el('flist').querySelector('input')?.focus(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); const f = matches().find((x) => !x._on); if (f) { f._on = true; el('ff').value = ''; drawFields(); buildSoql(); } return; }
+    if (e.key === 'Backspace' && !el('ff').value) { const on = fields.filter((f) => f._on); const last = on[on.length - 1]; if (last) { last._on = false; drawFields(); buildSoql(); } }
+  });
+  el('chips').addEventListener('click', (e) => { if (e.target === el('chips')) el('ff').focus(); });
+  document.addEventListener('pointerdown', (e) => { if (ddOpen && root.isConnected && !e.target.closest?.('.ex-pick')) openDd(false); });
+  // ---------- Filters: a numbered list, joined with AND, OR or custom logic ----------
+  let filters = [], logic = 'AND', custom = '';
+  const opLabel = Object.fromEntries(OPS);
+  function drawFilters() {
+    const box = el('flt');
+    if (!filters.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="ex-fl2">${filters.map((f, i) => `<div class="ex-frow"><b class="ex-fi">${i + 1}</b><span>${f.raw ? `<span class="muted">Typed:</span> <code>${esc(f.text)}</code>` : `<b>${esc(f.label)}</b> <span class="muted">${esc(opLabel[f.op])}</span> ${f.value !== '' ? `<code>${esc(f.value)}</code>` : ''}`}</span><button class="btn sm ghost" data-frm="${i}" aria-label="Remove filter ${i + 1}">✕</button></div>`).join('')}</div>
+      ${filters.length > 1 ? `<div class="ex-logic"><span class="muted mini">Match</span><span class="ex-seg" role="group" aria-label="Filter logic">${[['AND', 'All (AND)'], ['OR', 'Any (OR)'], ['CUSTOM', 'Custom logic']].map(([v, l]) => `<button data-logic="${v}" class="${logic === v ? 'on' : ''}" aria-pressed="${logic === v}">${l}</button>`).join('')}</span>
+        ${logic === 'CUSTOM' ? `<input class="input" data-el="logic" value="${esc(custom)}" placeholder="e.g. 1 AND (2 OR 3)" aria-label="Custom filter logic">` : ''}<button class="btn sm ghost" data-a="fclear">Remove all</button></div>` : ''}
+      <div class="mini bad-t" data-el="ferr"></div>`;
+  }
+  function applyFilters() {
+    try { el('where').value = composeWhere(filters.map((f) => f.text), logic, custom); const e = el('ferr'); if (e) e.textContent = ''; buildSoql(); }
+    catch (err) { const e = el('ferr'); if (e) e.textContent = `⚠ ${err.message}`; }
+  }
+  const setValueHints = () => {
+    const f = fields.find((x) => x.name.toLowerCase() === el('fbf').value.trim().toLowerCase());
+    const vals = f ? (f.type === 'boolean' ? ['true', 'false'] : f.picks || []) : [];
+    $('#ex-fbvl', root).innerHTML = vals.slice(0, 500).map((v) => `<option value="${esc(v)}">`).join('');
+    el('fbv').placeholder = f ? ({ date: '2026-01-31 or TODAY', datetime: 'LAST_N_DAYS:30, TODAY, 2026-01-31T00:00:00Z', boolean: 'true or false' }[f.type] || (vals.length ? 'Pick or type a value' : 'Value')) : 'Value';
+  };
+  el('fbf').addEventListener('input', setValueHints);
+  el('fbo').addEventListener('change', () => { const none = ['blank', 'notblank'].includes(el('fbo').value); el('fbv').disabled = none; if (none) el('fbv').value = ''; });
+  el('fbv').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); root.querySelector('[data-a="fbadd"]').click(); } });
+  el('where').addEventListener('input', () => { if (filters.length) { filters = []; drawFilters(); toast('WHERE edited by hand: the filter list was cleared', 'info'); } });
+  const fillFilterFields = () => { $('#ex-fbf', root).innerHTML = fields.filter((f) => f.filterable !== false).map((f) => `<option value="${esc(f.name)}">${esc(f.label)} · ${esc(f.type)}</option>`).join(''); };
+  const countFields = () => { const n = fields.filter((f) => f._on).length; el('fcount').textContent = fields.length ? `${n} of ${fields.length.toLocaleString()} chosen` : ''; };
   // List views of the chosen object (not every object has them).
   async function loadListViews(obj) {
     const sel = el('lv');
@@ -128,9 +200,45 @@ export function mount(root, ctx) {
     return s;
   }
   // Preview table refreshes itself (20 rows) a moment after the query changes.
-  const autoPreview = debounce(() => { if (el('obj').value && fields.some((f) => f._on)) run('preview'); }, 700);
+  const autoPreview = debounce(() => { if (showing || (shown && shown.soql === el('soql').value.trim())) return; if (el('obj').value && fields.some((f) => f._on)) { el('ptitle').textContent = 'Preview'; run('preview'); } }, 700);
+
+  const SHOW_MAX = 2000;
+  let shown = null; // rows from the last ▶ Run: exported without asking Salesforce again when they are all the rows
+  let showing = false;
+  const filterError = () => { const e = el('ferr'); if (e && e.textContent) { toast('Fix the filter logic first', 'bad'); e.scrollIntoView({ block: 'center' }); return true; } return false; };
+  async function showRun() {
+    if (filterError()) return;
+    const soql = el('soql').value.trim() || buildSoql();
+    if (!soql) { toast('Choose an object', 'info'); return; }
+    el('ptitle').textContent = 'Result';
+    showing = true;
+    el('preview').innerHTML = spinner('Running…');
+    const t0 = performance.now();
+    try {
+      const res = await conn.query(soql, { all: el('deleted').checked, max: SHOW_MAX });
+      const rows = res.records.map((x) => flattenRecord(x));
+      const cols = columnsOf(rows);
+      shown = { soql, rows, cols, total: res.totalSize };
+      const all = rows.length >= res.totalSize;
+      el('preview').innerHTML = `<div class="toolbar"><b>${res.totalSize.toLocaleString()} row(s)</b><span class="muted mini">${all ? '' : `first ${rows.length.toLocaleString()} shown · `}${Math.round(performance.now() - t0)} ms</span><span class="grow"></span>
+        ${rows.length ? `<button class="btn sm primary" data-a="sxlsx">⬇ Excel</button><button class="btn sm" data-a="scsv">⬇ CSV</button><button class="btn sm" data-a="scopy">📋 Copy for Excel</button>` : ''}</div>
+        ${all ? '' : `<p class="muted mini">These buttons export the ${rows.length.toLocaleString()} rows shown. For all ${res.totalSize.toLocaleString()} rows use ⬇ Export Excel / CSV or ⚡ Bulk CSV above.</p>`}
+        ${rows.length ? table(cols.map((c) => ({ key: c, label: c })), rows.map((x) => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, readable(v)]))), { host: conn.host, maxRows: SHOW_MAX }) : '<p class="muted">No rows match.</p>'}`;
+    } catch (e) { shown = null; el('preview').innerHTML = errorBox(e); } finally { showing = false; }
+  }
+  async function exportShown(kind) {
+    if (!shown) return;
+    const objName = el('obj').value || (shown.soql.match(/\bFROM\s+(\w+)/i) || [])[1] || 'export';
+    const base = `${objName}_${stamp()}`;
+    if (kind === 'xlsx') downloadXlsx(base + '.xlsx', shown.cols, shown.rows, objName);
+    else if (kind === 'copy') { await copyText(toTSV(shown.cols, shown.rows)); toast('Copied. Paste into Excel', 'ok'); return; }
+    else download(base + '.csv', toCSV(shown.cols, shown.rows));
+    toast(`Exported ${shown.rows.length.toLocaleString()} rows`, 'ok');
+  }
+  el('soql').addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); showRun(); } });
 
   async function run(mode, force = false) {
+    if (mode !== 'preview' && filterError()) return;
     const preview = mode === 'preview';
     const soql = el('soql').value.trim() || buildSoql();
     if (!soql) { toast('Choose an object', 'info'); return; }
@@ -180,7 +288,7 @@ export function mount(root, ctx) {
       const rows = res.records.map((r) => flattenRecord(r));
       const cols = columnsOf(rows);
       el('info').textContent = `${rows.length.toLocaleString()} rows · ${Math.round(performance.now() - t0)} ms`;
-      if (preview) { el('preview').innerHTML = `<div class="muted mini">First ${rows.length} rows · ${Math.round(performance.now() - t0)} ms</div>${table(cols.map((c) => ({ key: c, label: c })), rows, { host: conn.host })}`; el('info').textContent = ''; return; }
+      if (preview) { el('preview').innerHTML = `<div class="muted mini">First ${rows.length} rows · ${Math.round(performance.now() - t0)} ms</div>${table(cols.map((c) => ({ key: c, label: c })), rows.map((x) => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, readable(v)]))), { host: conn.host })}`; el('info').textContent = ''; return; }
       const base = `${el('obj').value || 'export'}_${stamp()}`;
       if (mode === 'xlsx') downloadXlsx(base + '.xlsx', cols, rows, el('obj').value || 'Export');
       else if (mode === 'copy') { await copyText(toTSV(cols, rows)); toast('Copied. Paste into Excel', 'ok'); }
@@ -252,8 +360,9 @@ export function mount(root, ctx) {
       el('flist').innerHTML = spinner();
       try {
         const d = await conn.describe(e.target.value);
-        fields = d.fields.slice().sort((a, b) => a.label.localeCompare(b.label)).map((f) => ({ name: f.name, label: f.label, type: f.type, _on: COMMON.includes(f.name) }));
-        drawFields(); buildSoql();
+        fields = d.fields.slice().sort((a, b) => a.label.localeCompare(b.label)).map((f) => ({ name: f.name, label: f.label, type: f.type, _on: COMMON.includes(f.name), filterable: f.filterable, picks: (f.picklistValues || []).filter((v) => v.active !== false).map((v) => v.value) }));
+        filters = []; drawFilters();
+        drawFields(); fillFilterFields(); buildSoql();
       } catch (err) { el('flist').innerHTML = errorBox(err); }
       loadListViews(e.target.value);
     }
@@ -267,15 +376,39 @@ export function mount(root, ctx) {
       e.target.value = '';
     }
     const cb = e.target.closest('[data-f]');
-    if (cb) { const f = fields.find((x) => x.name === cb.dataset.f); if (f) f._on = cb.checked; buildSoql(); }
+    if (cb) { const f = fields.find((x) => x.name === cb.dataset.f); if (f) f._on = cb.checked; drawFields(); el('flist').querySelector(`[data-f="${CSS.escape(cb.dataset.f)}"]`)?.focus(); buildSoql(); }
     if (e.target.matches('[data-el="where"],[data-el="order"],[data-el="limit"]')) buildSoql();
   });
-  root.addEventListener('input', (e) => { if (e.target.matches('[data-el="where"],[data-el="order"],[data-el="limit"]')) buildSoql(); });
-  el('ff').addEventListener('input', debounce(drawFields, 120));
+  root.addEventListener('input', (e) => { if (e.target.matches('[data-el="where"],[data-el="order"],[data-el="limit"]')) buildSoql(); if (e.target.matches('[data-el="logic"]')) { custom = e.target.value; applyFilters(); } });
+  el('ff').addEventListener('input', debounce(() => { ddOpen = true; drawFields(); }, 120));
   root.addEventListener('click', (e) => {
+    if (!e.target.closest('details.ex-more')) root.querySelector('details.ex-more')?.removeAttribute('open');
+    const fr = e.target.closest('[data-frm]');
+    if (fr) { filters.splice(Number(fr.dataset.frm), 1); if (logic === 'CUSTOM') { logic = 'AND'; custom = ''; toast('Filter numbers changed: logic set back to All (AND)', 'info'); } drawFilters(); applyFilters(); if (!filters.length) { el('where').value = ''; buildSoql(); } return; }
+    const lg = e.target.closest('[data-logic]');
+    if (lg) { logic = lg.dataset.logic; if (logic === 'CUSTOM' && !custom) custom = filters.map((_, i) => i + 1).join(' AND '); drawFilters(); applyFilters(); if (logic === 'CUSTOM') el('logic')?.focus(); return; }
+    const un = e.target.closest('[data-unf]');
+    if (un) { const f = fields.find((x) => x.name === un.dataset.unf); if (f) { f._on = false; drawFields(); buildSoql(); } return; }
     const a = e.target.closest('[data-a]');
     if (!a) return;
     const act = a.dataset.a;
+    a.closest('details.ex-more')?.removeAttribute('open');
+    if (act === 'fbadd') {
+      const name = el('fbf').value.trim();
+      const f = fields.find((x) => x.name.toLowerCase() === name.toLowerCase() || x.label.toLowerCase() === name.toLowerCase());
+      try {
+        const op = el('fbo').value, value = ['blank', 'notblank'].includes(op) ? '' : el('fbv').value.trim();
+        const text = condition(f && { name: f.name, type: f.type }, op, value);
+        if (!filters.length && el('where').value.trim()) filters.push({ text: el('where').value.trim(), raw: true }); // keep what was typed
+        filters.push({ text, label: `${f.label}`, op, value });
+        el('fbf').value = ''; el('fbo').value = '='; el('fbv').value = ''; el('fbv').disabled = false; setValueHints(); drawFilters(); applyFilters(); el('fbf').focus(); // ready for the next filter
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    if (act === 'fclear') { filters = []; drawFilters(); el('where').value = ''; buildSoql(); return; }
+    if (act === 'chipsall') { chipsAll = true; drawFields(); return; }
+    if (act === 'ddclose') { openDd(false); return; }
+    if (act === 'addmatch') { matches().forEach((f) => { f._on = true; }); el('ff').value = ''; drawFields(); buildSoql(); return; }
     if (act === 'stopx') { if (running) running.abort(); return; }
     if (['all', 'none', 'common', 'custom', 'standard'].includes(act)) {
       const pick = { all: () => true, none: () => false, common: (f) => COMMON.includes(f.name), custom: (f) => f.name.endsWith('__c'), standard: (f) => !f.name.endsWith('__c') }[act];
@@ -292,7 +425,11 @@ export function mount(root, ctx) {
     if (act === 'copyxl') run('copy');
     if (act === 'savex') saveExport();
     if (act === 'delx') delExport();
-    if (act === 'preview') run('preview');
+    if (act === 'preview') { el('ptitle').textContent = 'Preview'; run('preview'); }
+    if (act === 'show') showRun();
+    if (act === 'sxlsx') exportShown('xlsx');
+    if (act === 'scsv') exportShown('csv');
+    if (act === 'scopy') exportShown('copy');
     if (act === 'tosoql') ctx.go('soql', { query: el('soql').value || buildSoql(), autorun: false });
   });
   async function saveExport() {
@@ -312,6 +449,6 @@ export function mount(root, ctx) {
   }
   return {
     destroy() { sgs.forEach((x) => x.detach()); },
-    receive({ query }) { if (query) { el('soql').value = query; el('soql').dispatchEvent(new Event('input', { bubbles: true })); } },
+    receive({ query }) { if (query) { el('soql').value = query; el('soql').dispatchEvent(new Event('input', { bubbles: true })); showRun(); } },
   };
 }

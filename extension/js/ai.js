@@ -15,7 +15,7 @@ export async function modelFor() { return (await load('aiModel:sforg', '')) || O
 import { detectSecrets } from './security.js';
 export function secretsIn(text) { return detectSecrets(text); }
 
-/** AI-1: shows exactly what will be sent and resolves true only when the user clicks Send. */
+/** AI-1: shows exactly what will be sent; the user can edit the question first. Resolves to the (edited) prompt on Send, false on Cancel. */
 export function previewSend({ label, model, system, prompt, forced = false }) {
   const all = `${system}\n\n${prompt}`;
   const found = secretsIn(all);
@@ -24,7 +24,9 @@ export function previewSend({ label, model, system, prompt, forced = false }) {
       <p>Provider: <b>${esc(label)}</b> · model <code>${esc(model)}</code> · ${all.length.toLocaleString()} characters (about ${Math.ceil(all.length / 4).toLocaleString()} tokens)</p>
       ${found.length ? `<div class="error-box">⛔ Sending is blocked because this content appears to contain ${esc(found.join(', '))}. Cancel, remove the secret from your source text, then try again.</div>` : ''}
       <details><summary>Instructions sent with it</summary><pre class="msg" style="white-space:pre-wrap">${esc(system)}</pre></details>
-      <pre class="msg" style="white-space:pre-wrap;max-height:45vh;overflow:auto">${esc(prompt)}</pre>
+      <label class="mini muted" for="ai-prompt-edit">✏️ You can edit this before sending (remove names or data you don't want to share, add details):</label>
+      <textarea id="ai-prompt-edit" class="code" data-p="text" rows="12" style="width:100%;max-height:45vh" spellcheck="false">${esc(prompt)}</textarea>
+      <div class="error-box" data-p="secret" hidden></div>
       <div class="toolbar">${forced ? '<span class="mini muted">Preview is required by your company policy.</span>' : '<label class="mini"><input type="checkbox" data-p="skip"> Don\'t show this again (turn it back on in 🤖 AI Assistant)</label>'}
         <span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-p="send" ${found.length ? 'disabled title="Remove detected secrets before sending"' : ''}>Send</button></div>`);
     const box = body.closest('.modal');
@@ -32,9 +34,16 @@ export function previewSend({ label, model, system, prompt, forced = false }) {
     const onKey = (e) => { if (e.key === 'Escape') done(false); };
     const done = (v) => { if (settled) return; settled = true; document.removeEventListener('keydown', onKey); resolve(v); };
     document.addEventListener('keydown', onKey);
-    body.querySelector('[data-p="send"]').addEventListener('click', async () => {
+    const ta = body.querySelector('[data-p="text"]'), sendBtn = body.querySelector('[data-p="send"]'), warn = body.querySelector('[data-p="secret"]');
+    ta.addEventListener('input', () => { // re-check the edited text for secrets
+      const f = secretsIn(`${system}\n\n${ta.value}`);
+      warn.hidden = !f.length; warn.textContent = f.length ? `⛔ The text contains ${f.join(', ')}. Remove it to send.` : '';
+      sendBtn.disabled = !!f.length || !ta.value.trim();
+    });
+    sendBtn.addEventListener('click', async () => {
+      if (secretsIn(`${system}\n\n${ta.value}`).length || !ta.value.trim()) return;
       if (body.querySelector('[data-p="skip"]')?.checked) await save('aiPreview', false);
-      done(true); box.remove();
+      done(ta.value); box.remove();
     });
     box.addEventListener('click', (e) => { if (e.target === box || e.target.closest('[data-close]')) done(false); }, true);
   });
@@ -49,7 +58,9 @@ export async function askClaude(system, prompt) {
   const detectedSecrets = secretsIn(`${system}\n${prompt}`);
   if (detectedSecrets.length) throw new Error(`Blocked: remove ${detectedSecrets.join(', ')} from the prompt before sending it to the AI.`);
   if (policy.requireAIPreview || await load('aiPreview', true)) {
-    if (!(await previewSend({ label: `${AI_LABEL} · ${aiConn.host} (uses this org's Einstein requests)`, model, system, prompt, forced: !!policy.requireAIPreview }))) throw new Error('Cancelled. Nothing was sent to the AI.');
+    const edited = await previewSend({ label: `${AI_LABEL} · ${aiConn.host} (uses this org's Einstein requests)`, model, system, prompt, forced: !!policy.requireAIPreview });
+    if (edited === false) throw new Error('Cancelled. Nothing was sent to the AI.');
+    prompt = edited;
   }
   const text = await orgAsk(aiConn, model, system, prompt);
   // Counted per org on this computer, for 📈 Agentforce Usage.

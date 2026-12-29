@@ -1,5 +1,5 @@
 import { $, esc, errorBox, empty, toast, modal, download, toCSV, stamp } from '../util.js';
-import { TYPES, TYPE_SPEC, COLUMNS, apiNameOf, parsePasted, cellsToRows, checkRow, fieldPackage, fieldsPackage, fieldPermissionRecords, objectPermissionRecords, optValue, typeOf, addFieldsToLayout, layoutName, layoutBehavior, readOnlyType, guessType, formulaEvalApex, formulaEvalResult, layoutSections, parseAccess } from '../fieldgen.js';
+import { TYPES, TYPE_SPEC, COLUMNS, apiNameOf, parsePasted, cellsToRows, checkRow, fieldPackage, fieldsPackage, fieldPermissionRecords, objectPermissionRecords, optValue, typeOf, addFieldsToLayout, layoutName, layoutBehavior, readOnlyType, inheritsAccess, guessType, formulaEvalApex, formulaEvalResult, layoutSections, parseAccess } from '../fieldgen.js';
 import { checkFormula } from '../formula.js';
 import { confirmWrite } from '../guard.js';
 import { parseCSV } from './dataimport.js';
@@ -13,7 +13,7 @@ const EXAMPLES = { Text: { Label: 'Customer Code', Length: '20', Unique: 'yes', 
   Number: { Label: 'Units', Length: '10', Decimals: '0' }, Currency: { Label: 'Amount', Length: '16', Decimals: '2' }, Percent: { Label: 'Discount', Length: '5', Decimals: '2' },
   Checkbox: { Label: 'Is Active', Default: 'yes' }, Date: { Label: 'Contract End', Default: 'TODAY() + 365' }, DateTime: { Label: 'Last Contact' }, Email: { Label: 'Billing Email' }, Phone: { Label: 'Mobile' }, Url: { Label: 'Website Link' },
   Picklist: { Label: 'Region', Values: 'North;South;East;West', Required: 'yes' }, MultiselectPicklist: { Label: 'Products', Values: 'A;B;C' },
-  Lookup: { Label: 'Primary Account', ReferenceTo: 'Account', DeleteConstraint: 'SetNull' }, AutoNumber: { Label: 'Invoice Number', DisplayFormat: 'INV-{0000}' },
+  Lookup: { Label: 'Primary Account', ReferenceTo: 'Account', DeleteConstraint: 'SetNull' }, AutoNumber: { Label: 'Invoice Number', DisplayFormat: 'INV-{0000}' }, MasterDetail: { Label: 'Project', ReferenceTo: 'Project__c', WriteNeedsRead: 'yes' },
   Formula: { Label: 'Tax', ReturnType: 'Currency', Formula: 'Amount__c * 0.1', Decimals: '2' } };
 
 export function mount(root, ctx) {
@@ -53,7 +53,7 @@ export function mount(root, ctx) {
     <div class="fc-acc-h"><b>Field access</b> <span class="muted mini">New fields are hidden from everyone until access is given. Pick who can see them.</span></div>
     <div class="pk3">
       <div class="pkc"><div class="pkh">Give access to</div><div data-el="pkinds"></div>
-        <label class="mini">Access <select class="input sm" data-el="pedit"><option value="1">Read and edit</option><option value="0">Read only</option></select></label></div>
+        <label class="mini" title="Used for the next ones you tick. Change it per profile or permission set in Selected.">Access for new picks <select class="input sm" data-el="pedit"><option value="1">Read and edit</option><option value="0">Read only</option></select></label></div>
       <div class="pkc"><div class="pkh" data-el="phead">Profiles</div>
         <input class="input sm" data-el="pq" placeholder="Filter by name…">
         <div class="pkf"><span class="muted mini" data-el="pshown"></span><span class="grow"></span><button class="btn sm ghost" data-a="ptick">Tick shown</button><button class="btn sm ghost" data-a="puntick">Untick</button></div>
@@ -74,6 +74,9 @@ export function mount(root, ctx) {
     .catch((e) => { $('[data-el="plist"]', root).innerHTML = errorBox(e); });
 
   const picked = new Set();
+  const readOnly = new Set(); // picked ids that get Read only (the rest get Read and edit)
+  const pick = (id) => { if (!picked.has(id)) { picked.add(id); if ($('[data-el="pedit"]', root).value === '0') readOnly.add(id); else readOnly.delete(id); } };
+  const unpick = (id) => { picked.delete(id); readOnly.delete(id); };
   let pkind = 'prof';
   const pShown = () => { const f = $('[data-el="pq"]', root).value.toLowerCase(); return parents.filter((p) => p.prof === (pkind === 'prof') && (!f || p.name.toLowerCase().includes(f))); };
   function drawParents() {
@@ -87,18 +90,19 @@ export function mount(root, ctx) {
     const chosen = parents.filter((p) => picked.has(p.id));
     $('[data-el="pcount"]', root).textContent = chosen.length ? `${chosen.length}` : '';
     $('[data-el="pchosen"]', root).innerHTML = chosen.length ? [[true, '👤 Profiles'], [false, '🔑 Permission sets']].filter(([prof]) => chosen.some((p) => p.prof === prof)).map(([prof, l]) => `<div class="pksel"><button class="pkrow" data-pk="${prof ? 'prof' : 'ps'}"><b>${l}</b><span class="muted">${chosen.filter((p) => p.prof === prof).length}</span></button>
-      ${chosen.filter((p) => p.prof === prof).map((p) => `<div class="pkm2"><span>${esc(p.name)}</span><button class="btn sm ghost" data-prm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('')}</div>`).join('')
+      ${chosen.filter((p) => p.prof === prof).map((p) => `<div class="pkm2"><span>${esc(p.name)}</span><select class="input sm" data-pacc="${esc(p.id)}" aria-label="Access for ${esc(p.name)}" style="width:auto"><option value="1">✏️ Read & edit</option><option value="0" ${readOnly.has(p.id) ? 'selected' : ''}>👁 Read only</option></select><button class="btn sm ghost" data-prm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('')}</div>`).join('')
       : empty('Nobody picked yet.', '🔒');
   }
   $('[data-el="pq"]', root).addEventListener('input', drawParents);
-  $('[data-el="plist"]', root).addEventListener('change', (e) => { if (e.target.checked) picked.add(e.target.value); else picked.delete(e.target.value); drawParents(); });
+  $('[data-el="plist"]', root).addEventListener('change', (e) => { if (e.target.checked) pick(e.target.value); else unpick(e.target.value); drawParents(); });
+  $('[data-el="pchosen"]', root).addEventListener('change', (e) => { const s2 = e.target.closest('[data-pacc]'); if (!s2) return; if (s2.value === '0') readOnly.add(s2.dataset.pacc); else readOnly.delete(s2.dataset.pacc); });
   root.addEventListener('click', (e) => {
     const k = e.target.closest('[data-pk]'); if (k) { pkind = k.dataset.pk; drawParents(); return; }
-    const rm = e.target.closest('[data-prm]'); if (rm) { picked.delete(rm.dataset.prm); drawParents(); return; }
+    const rm = e.target.closest('[data-prm]'); if (rm) { unpick(rm.dataset.prm); drawParents(); return; }
     const a = e.target.closest('[data-a]')?.dataset.a;
-    if (a === 'ptick') { pShown().forEach((p) => picked.add(p.id)); drawParents(); }
-    if (a === 'puntick') { pShown().forEach((p) => picked.delete(p.id)); drawParents(); }
-    if (a === 'pclear') { picked.clear(); drawParents(); }
+    if (a === 'ptick') { pShown().forEach((p) => pick(p.id)); drawParents(); }
+    if (a === 'puntick') { pShown().forEach((p) => unpick(p.id)); drawParents(); }
+    if (a === 'pclear') { picked.clear(); readOnly.clear(); drawParents(); }
   });
 
   // ---------- objects: the same fields go on every object picked ----------
@@ -367,13 +371,13 @@ export function mount(root, ctx) {
     if (!checkOnly && passed) {
       if (picked.size) {
         say('Giving access…');
-        const edit = $('[data-el="pedit"]', root).value === '1';
+        const editIds = [...picked].filter((id) => !readOnly.has(id)), readIds = [...readOnly].filter((id) => picked.has(id));
         for (const o of targets) {
           const good = results.filter((x) => x.object === o && x.created).map((x) => x.row);
-          const recs = [...(objOk ? objectPermissionRecords(o, [...picked]) : []), ...fieldPermissionRecords(o, good, [...picked], { edit })];
+          const recs = [...(objOk ? [...objectPermissionRecords(o, editIds), ...objectPermissionRecords(o, readIds, { edit: false })] : []), ...fieldPermissionRecords(o, good, editIds, { edit: true }), ...fieldPermissionRecords(o, good, readIds, { edit: false })];
           const bad = new Map();
           for (let i = 0; i < recs.length; i += 200) (await conn.insertRecords(recs.slice(i, i + 200))).forEach((y, k) => { if (!y.success) bad.set(recs[i + k].Field, (y.errors || []).map((er) => er.message).join('; ')); });
-          for (const x of results.filter((y) => y.object === o && y.created)) x.access = TYPE_SPEC[x.row.Type]?.required && /^(true|yes|y|1|x)$/i.test(x.row.Required || '') ? 'Required: everyone sees it' : bad.has(`${o}.${x.field}`) ? `❌ ${bad.get(`${o}.${x.field}`)}` : `✅ ${picked.size} profile(s) / permission set(s)${readOnlyType(x.row) ? ' (read only)' : ''}`;
+          for (const x of results.filter((y) => y.object === o && y.created)) x.access = inheritsAccess(x.row) ? 'Master-detail: access comes from the master record' : TYPE_SPEC[x.row.Type]?.required && /^(true|yes|y|1|x)$/i.test(x.row.Required || '') ? 'Required: everyone sees it' : bad.has(`${o}.${x.field}`) ? `❌ ${bad.get(`${o}.${x.field}`)}` : `✅ ${readOnlyType(x.row) ? `${picked.size} read only` : `${editIds.length} read & edit, ${readIds.length} read only`}`;
         }
       }
       // Per-field Access column: names of profiles / permission sets, ":read" for read only.

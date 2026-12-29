@@ -58,6 +58,21 @@ async function sfGet(from, path) {
   return data;
 }
 
+async function loginAs(from, userId, incognito, tab) {
+  const host = apiHostOf(String(from || ''));
+  if (!isSalesforceApiHost(host)) throw new Error('Not a trusted Salesforce API host.');
+  const c = await chrome.cookies.get({ url: `https://${host}/`, name: 'sid' });
+  if (!c || !c.value) throw new Error('Not logged in to this org.');
+  const orgId = String(c.value).split('!')[0];
+  const why = orgBlockReason(await getPolicy(), { orgId, envKind: hostEnvKind(host) });
+  if (why) throw new Error(why);
+  const su = `/servlet/servlet.su?oid=${orgId}&suorgadminid=${userId}&retURL=${encodeURIComponent('/lightning/setup/ManageUsers/home')}&targetURL=${encodeURIComponent('/lightning/page/home')}`;
+  if (!incognito) { await chrome.tabs.create({ url: `https://${host}${su}`, index: tab ? tab.index + 1 : undefined }); return; }
+  try { await chrome.windows.create({ url: `https://${host}/secur/frontdoor.jsp?sid=${encodeURIComponent(c.value)}&retURL=${encodeURIComponent(su)}`, incognito: true }); } catch (e) {
+    throw new Error('Could not open an incognito window. Open SF DevKit → Details in chrome://extensions (or edge://extensions) and turn on "Allow in Incognito".');
+  }
+}
+
 chrome.action.onClicked.addListener((tab) => {
   let from = '';
   try {
@@ -108,6 +123,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg.type === 'sfdk-setup-pages') { reply(SETUP_PAGES); return; }
   if (msg.type === 'sfdk-orgs') { listOrgs().then(reply, () => reply({ sessions: [], saved: [] })); return true; }
+  if (msg.type === 'sfdk-loginas') {
+    // Login As from the on-page menu: same as the Users tab. Incognito signs in with this session there (frontdoor), so this window keeps its own user.
+    const tabHost = (() => { try { return new URL(sender.tab.url).hostname; } catch (e) { return ''; } })();
+    if (!tabHost || !SF_PAGE_HOST_RE.test(tabHost) || !/^005[a-zA-Z0-9]{12}([a-zA-Z0-9]{3})?$/.test(msg.userId || '')) { reply({ ok: false, error: 'Blocked request' }); return; }
+    loginAs(tabHost, msg.userId, !!msg.incognito, sender.tab).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: e.message }));
+    return true;
+  }
   if (msg.type === 'sfdk-get') {
     // Read-only: GET on the REST/Tooling API of the org the calling tab is on.
     const tabHost = (() => { try { return new URL(sender.tab.url).hostname; } catch (e) { return ''; } })();
