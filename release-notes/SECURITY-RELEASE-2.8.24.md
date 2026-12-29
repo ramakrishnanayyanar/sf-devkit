@@ -18,8 +18,18 @@
 - **Code Editor:** 🔗 Find usages opens Where Is This Used? for the open class, trigger, page or component.
 - **Flow Visualizer:** two new checks: a decision outcome that is not connected (the flow ends there), and an outcome with no conditions.
 
+## New in this round
+- **Deploy preview: missing dependencies.** The preview now reads the Apex, triggers, flows and LWC in the zip and lists custom objects and fields they use that are neither in the zip nor in the target org, so you fix the package before the deploy fails.
+- **🛡 Validation Rule Tester (new tool).** Type a record Id (or paste its URL) and the changes to try. The record is saved for real and rolled back, and you see which validation rule, required field, trigger or flow would block the save, with every active rule marked ✅ or ❌. Nothing is kept.
+- **Code Editor: 🧪 Make test class.** For any non-test Apex class: an @isTest class with @TestSetup and one test per public method with sample arguments, ready for your asserts. Copy it, or create it in the org.
+- **On-page record card: 🕘 Last changes.** The last 5 tracked field changes (who, when, old → new) without leaving the page.
+- **Access Studio: Who has this access?** Any system permission, object access (Read … Modify All) or field access (Read / Edit): every active user who has it, and the profile, permission set or group that gives it. CSV download.
+- **⏰ Scheduled Data Export.** Run a saved export every day or week. When it is due and you are logged in to the org, SF DevKit opens a background tab, saves the CSV or Excel file to Downloads, and closes the tab.
+
 ## Security and privacy
 - No new permissions or hosts. Lookups and the sharing-rule count are read-only queries to your own org. Login as from search uses the same checks as the Users tab.
 - Recent errors keep the error text in this browser only; Clear removes them.
+- Scheduled exports use the alarms permission the extension already has (no new permission). They run only while you are logged in to that org, and only export; a schedule can be removed at any time.
+- The Validation Rule Tester and the Test run roll back everything they save.
 - Recent imports keep counts, and up to 500 failed rows per run, in this browser only (chrome.storage.local). Clear history removes them.
 - The Field access helper and every import still ask for confirmation first (org name typed in production).

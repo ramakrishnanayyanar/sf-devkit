@@ -6,6 +6,7 @@ import { lintLwc } from '../codeedit.js';
 import { highlight, langOf, KINDS, apexSaveBlocked, saveWithContainer, savePatch, saveLwcBundle, TEMPLATES, indentLines, toggleComment, newlineIndent, outline, formatCode, wordAt, fuzzyScore, NEW_TEMPLATES, runFacts } from '../codeedit.js';
 import { deployFiles } from '../automation.js';
 import { aiFixButton } from '../ai.js';
+import { testSkeleton } from '../testskel.js';
 import { analyzeApex, sevRank } from '../apexlint.js';
 import { findSessions, SFConnection } from '../sf.js';
 import { htmlProvider, jsProvider, auraProvider, vfProvider, cssProvider } from '../codeintel.js';
@@ -57,6 +58,7 @@ export function mount(root, ctx) {
           <button class="btn sm" data-a="orgcmp" title="Side-by-side with the same file in another org you are logged in to">⇄ Other org</button>
           <button class="btn sm" data-a="usages" title="Every class, trigger, flow, LWC, Aura and page that uses this file (Where Is This Used?)">🔗 Find usages</button>
           <button class="btn sm" data-a="test" hidden>🧪 Run tests</button>
+          <button class="btn sm" data-a="skel" hidden title="A test class for this class: one test per public method, ready for your asserts">🧪 Make test class</button>
           <select class="input sm" data-el="tm" hidden title="Run the whole test class, or one test method"></select>
           <button class="btn sm" data-a="cov" hidden title="Show which lines the tests run">🟩 Coverage</button>
           <button class="btn sm" data-a="lwcprev" hidden title="LWC: open it in 🧩 LWC Preview with its @api inputs. Visualforce: open the page in a new tab">👁 Preview</button>
@@ -135,6 +137,7 @@ export function mount(root, ctx) {
     if (!f) { el('editor').innerHTML = '<div class="empty">Pick a file on the left.</div>'; el('msgs').innerHTML = ''; return; }
     $('[data-a="test"]', root).hidden = !KINDS[f.kind].apex;
     $('[data-a="test"]', root).textContent = /@istest/i.test(f.text) ? '🧪 Run tests' : '🧪 Run its tests';
+    $('[data-a="skel"]', root).hidden = f.kind !== 'ApexClass' || /@istest/i.test(f.text);
     { const tm = el('tm'); const ms = KINDS[f.kind].apex && /@istest/i.test(f.text) ? testMethods(f.text) : [];
       tm.hidden = !ms.length; tm.innerHTML = `<option value="">All ${ms.length} test methods</option>${ms.map((m) => `<option>${esc(m)}</option>`).join('')}`; }
     $('[data-a="check"]', root).hidden = !KINDS[f.kind].apex;
@@ -674,6 +677,21 @@ export function mount(root, ctx) {
     }
     if (act === 'hist') showHistory();
     if (act === 'orgcmp') compareOrg();
+    if (act === 'skel') {
+      const cls = f.name.replace(/\.\w+$/, '');
+      const body = modal(`🧪 Test class for ${cls}`, `<label>Name <input class="input" data-k="n" value="${esc(cls.slice(0, 36))}Test"></label><textarea class="code" rows="18" data-k="t">${esc(testSkeleton(f.text, `${cls.slice(0, 36)}Test`))}</textarea>
+        <p class="muted mini">One test per public method, with sample arguments. Fill in the test data and the asserts before you rely on it.</p>
+        <div class="toolbar"><button class="btn" data-k="copy">📋 Copy</button><span class="grow"></span><button class="btn primary" data-k="make">＋ Create in this org</button></div>`);
+      const k = (n) => body.querySelector(`[data-k="${n}"]`);
+      k('n').oninput = () => { k('t').value = k('t').value.replace(/private class \w+/, `private class ${k('n').value.trim()}`); };
+      k('copy').onclick = () => navigator.clipboard.writeText(k('t').value).then(() => toast('Copied', 'ok'));
+      k('make').onclick = async () => {
+        const name = k('n').value.trim();
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name)) { toast('Use letters, numbers and _ (40 at most)', 'bad'); return; }
+        try { k('make').disabled = true; const r = await conn.tooling('/sobjects/ApexClass', { method: 'POST', body: { Name: name, Body: k('t').value } }); body.closest('.modal').remove(); toast(`Created ${name}`, 'ok'); delete listCache.ApexClass; await openItem(r.id); }
+        catch (err) { k('make').disabled = false; toast(err.message, 'bad'); }
+      };
+    }
     if (act === 'usages') {
       const kind = { ApexClass: 'class', ApexTrigger: 'trigger', ApexPage: 'page', ApexComponent: 'vfcomp' }[f.kind] || (f.kind === 'LightningComponentResource' ? 'lwc' : f.kind === 'AuraDefinition' ? 'aura' : '');
       const segs = String(f.path || '').split('/');

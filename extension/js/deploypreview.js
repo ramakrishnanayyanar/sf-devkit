@@ -51,6 +51,65 @@ export async function zipTexts(blob, prefix = '') {
   return out;
 }
 
+const CUSTOM = String.raw`[A-Za-z]\w*__(?:c|mdt|e)`;
+/**
+ * Custom objects and fields that the code in a zip uses: Apex, triggers, flows and LWC. Pure.
+ * Objects come from SOQL FROM, new / List< / Map< types and flow <object> tags; fields from Obj__c.Field__c
+ * and from the custom fields of a SOQL SELECT on a custom object.
+ * shortcut: a regex reading, not a parser (a field on a standard object is only seen as Account.Field__c in flows); upgrade if it misses real cases.
+ * -> { objects: Map(name -> Set(files)), fields: Map('Obj.Field' -> Set(files)) }
+ */
+export function referencedCustom(files) {
+  const objects = new Map(); const fields = new Map();
+  const add = (m, k, f) => m.set(k, (m.get(k) || new Set()).add(f));
+  for (const [rel, raw] of Object.entries(files)) {
+    if (!/\.(cls|trigger|js|html)$|\.flow-meta\.xml$|\.flow$/.test(rel) || /-meta\.xml$/.test(rel) && !/\.flow-meta\.xml$/.test(rel)) continue;
+    const text = String(raw).replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const m of text.matchAll(new RegExp(String.raw`\bFROM\s+(${CUSTOM})\b`, 'gi'))) add(objects, m[1], rel);
+    for (const m of text.matchAll(new RegExp(String.raw`(?:\bnew\s+|<|,\s*)(${CUSTOM})\s*[(>\[]`, 'g'))) add(objects, m[1], rel);
+    for (const m of text.matchAll(new RegExp(String.raw`<object>(${CUSTOM})</object>`, 'g'))) add(objects, m[1], rel);
+    for (const m of text.matchAll(new RegExp(String.raw`\b(${CUSTOM}|[A-Z]\w+)\.(${CUSTOM.replace('(?:c|mdt|e)', 'c')})\b`, 'g'))) {
+      if (/^(Schema|SObjectType|Trigger|System)$/.test(m[1])) continue;
+      add(fields, `${m[1]}.${m[2]}`, rel); if (/__(c|mdt|e)$/.test(m[1])) add(objects, m[1], rel);
+    }
+    for (const m of text.matchAll(new RegExp(String.raw`\bSELECT\s+([\s\S]+?)\s+FROM\s+(${CUSTOM})\b`, 'gi'))) {
+      for (const f of m[1].split(',').map((x) => x.trim())) if (/^[A-Za-z]\w*__c$/.test(f)) add(fields, `${m[2]}.${f}`, rel);
+    }
+  }
+  return { objects, fields };
+}
+
+/** Custom objects and fields the zip itself brings: object folders/files and package.xml members. Pure. */
+export function packageProvides(files, types = {}) {
+  const objects = new Set(types.CustomObject || []); const fields = new Set(types.CustomField || []);
+  for (const [rel, text] of Object.entries(files)) {
+    let m = /^objects\/([^/.]+)(?:\.object(?:-meta\.xml)?|\/)/.exec(rel);
+    if (m) objects.add(m[1]);
+    if ((m = /^objects\/([^/]+)\/fields\/([^/.]+)\.field-meta\.xml$/.exec(rel))) fields.add(`${m[1]}.${m[2]}`);
+    if ((m = /^objects\/([^/.]+)\.object$/.exec(rel))) for (const f of String(text).matchAll(/<fields>\s*<fullName>([^<]+)<\/fullName>/g)) fields.add(`${m[1]}.${f[1]}`);
+  }
+  return { objects, fields };
+}
+
+/** What the code uses that neither the zip nor the org has. -> [{kind, name, usedBy:[files]}] */
+export async function missingDependencies(conn, files, types) {
+  const refs = referencedCustom(files); const has = packageProvides(files, types);
+  const g = await conn.describeGlobal();
+  const inOrg = new Set(g.sobjects.map((o) => o.name.toLowerCase()));
+  const out = [];
+  const lc = (s) => s.toLowerCase();
+  const pkgObj = new Set([...has.objects].map(lc)); const pkgFld = new Set([...has.fields].map(lc));
+  for (const [o, by] of refs.objects) if (!pkgObj.has(lc(o)) && !inOrg.has(lc(o))) out.push({ kind: 'Object', name: o, usedBy: [...by] });
+  const byObj = new Map();
+  for (const [k, by] of refs.fields) { const [o] = k.split('.'); if (!pkgFld.has(lc(k)) && inOrg.has(lc(o))) byObj.set(o, [...(byObj.get(o) || []), [k, by]]); }
+  for (const [o, list] of byObj) {
+    let names;
+    try { names = new Set((await conn.describe(o)).fields.map((f) => lc(f.name))); } catch (e) { continue; }
+    for (const [k, by] of list) if (!names.has(lc(k.split('.')[1]))) out.push({ kind: 'Field', name: k, usedBy: [...by] });
+  }
+  return out.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+}
+
 /**
  * Full preview: retrieve the package.xml components from conn and compare.
  * -> {components, deletes:[{type, member, exists}], counts, retrieveMessages}
@@ -75,5 +134,7 @@ export async function previewDeploy(conn, zipFile, { prefix = '', packageXml, de
   }
   const counts = { new: 0, changed: 0, same: 0 };
   components.forEach((c) => { counts[c.status]++; });
-  return { components, deletes, counts, files, target, retrieveMessages: r.messages || [] };
+  let missing = [];
+  try { onStatus('Checking what the code uses'); missing = await missingDependencies(conn, files, types); } catch (e) { missing = null; }
+  return { components, deletes, counts, files, target, missing, retrieveMessages: r.messages || [] };
 }

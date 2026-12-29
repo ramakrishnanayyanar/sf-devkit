@@ -12,6 +12,7 @@ const TABS = [
   { id: 'deployments', label: 'Deployments', icon: '🚀', load: () => import('./tabs/deployments.js'), group: 'release', keys: 'history report' },
   { id: 'deploy', label: 'Validate & Deploy', icon: '✔️', load: () => import('./tabs/deploy.js'), group: 'release', keys: 'zip upload quick deploy check only schedule' },
   { id: 'codeedit', label: 'Code Editor', icon: '✏️', load: () => import('./tabs/codeedit.js'), group: 'build', keys: 'edit apex class trigger lwc aura visualforce save compile test editor code' },
+  { id: 'vrtest', label: 'Validation Rule Tester', icon: '🛡', load: () => import('./tabs/vrtest.js'), group: 'build', keys: 'validation rule test save rollback why fails required error' },
   { id: 'formula', label: 'Formula Editor', icon: '🧮', load: () => import('./tabs/formula.js'), group: 'build', keys: 'formula field validation rule function syntax check calculated' },
   { id: 'flowviz', label: 'Flow Visualizer', icon: '🌊', load: () => import('./tabs/flowviz.js'), group: 'build', keys: 'flow diagram process builder automation loop fault version compare mermaid' },
   { id: 'pkgbuilder', label: 'Package Builder', icon: '🧩', load: () => import('./tabs/pkgbuilder.js'), group: 'release', keys: 'retrieve list metadata changed' },

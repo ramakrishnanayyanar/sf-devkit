@@ -1,4 +1,4 @@
-import { $, esc, flattenRecord, columnsOf, toCSV, download, stamp, spinner, errorBox, table, debounce, toast, load, save, copyText } from '../util.js';
+import { $, esc, flattenRecord, columnsOf, toCSV, download, stamp, spinner, errorBox, table, debounce, toast, load, save, copyText, modal } from '../util.js';
 import { downloadXlsx, toTSV } from '../xlsx.js';
 import { OPS, condition, composeWhere, readable } from '../exportui.js';
 import { attachSuggest } from '../suggest.js';
@@ -16,7 +16,7 @@ export function mount(root, ctx) {
         <label class="ex-lbl"><span><b class="ex-n">1</b> Object</span><input class="input" list="ex-objs" data-el="objq" placeholder="Search objects… (e.g. Account)"></label><datalist id="ex-objs"></datalist>
         <select data-el="obj" hidden><option value=""></option></select>
         <select data-el="lv" class="input" hidden title="Use the filters and columns of one of this object's list views"><option value="">📋 From a list view…</option></select>
-        <div class="row ex-saved"><select data-el="saved" class="grow"><option value="">⭐ Saved exports…</option></select><button class="btn sm" data-a="savex" title="Save this export">⭐</button><button class="btn sm ghost" data-a="delx" title="Delete saved export">🗑</button></div>
+        <div class="row ex-saved"><select data-el="saved" class="grow"><option value="">⭐ Saved exports…</option></select><button class="btn sm" data-a="savex" title="Save this export">⭐</button><button class="btn sm ghost" data-a="delx" title="Delete saved export">🗑</button><button class="btn sm ghost" data-a="schedx" title="Run the chosen saved export by itself every day or week">⏰</button></div>
       </div>
       <div class="ex-lbl"><span><b class="ex-n">2</b> Fields</span> <span class="muted mini" data-el="fcount"></span>
         <span class="ex-seg" role="group" aria-label="Quick pick"><button data-a="all">All</button><button data-a="custom">Custom</button><button data-a="standard">Standard</button><button data-a="common">Common</button><button data-a="none">Clear</button></span></div>
@@ -93,6 +93,44 @@ export function mount(root, ctx) {
     attachSuggest(el('order'), { ...sgOpts, before: () => `SELECT Id FROM ${el('obj').value || 'Account'} ORDER BY ` }),
   ];
   // saved exports
+  async function applySaved(x) {
+    if (!pickObject(x.object)) { toast(`${x.object} is not in this org`, 'info'); return false; }
+    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 50 && !fields.length; i++) await new Promise((r) => setTimeout(r, 100));
+    fields.forEach((f) => { f._on = x.fields.includes(f.name); });
+    el('where').value = x.where || ''; el('order').value = x.order || ''; el('limit').value = x.limit || '';
+    drawFields(); buildSoql();
+    return true;
+  }
+  // ⏰ Scheduled exports: the background opens this page in a hidden tab when one is due (see background.js).
+  async function scheduleDialog() {
+    const list = await load('exportSaved', []);
+    const x = list[+el('saved').value];
+    const sch = await load('exportSchedules', []);
+    const body = modal('⏰ Scheduled exports', `${x ? `<p>Run <b>${esc(x.name)}</b> (${esc(x.object)}) by itself in ${esc(conn.org?.Name || conn.host)}:</p>
+      <div class="form-grid"><label>Every <select data-k="h"><option value="24">day</option><option value="168">week</option></select></label><label>File <select data-k="f"><option value="csv">CSV</option><option value="xlsx">Excel</option></select></label></div>
+      <div class="toolbar"><button class="btn primary" data-k="add">⏰ Schedule</button></div>` : '<p class="muted">Choose a saved export first (⭐ Saved exports…), then click ⏰.</p>'}
+      <p class="muted mini">When an export is due and Chrome is open with you logged in to the org, SF DevKit opens a background tab, saves the file to your Downloads folder and closes the tab. If you are not logged in, it waits for the next check (every 30 minutes).</p>
+      <h4>Scheduled</h4><div data-k="list"></div>`);
+    const k = (n) => body.querySelector(`[data-k="${n}"]`);
+    const draw = (l) => { k('list').innerHTML = l.length ? `<ul class="imp-hl">${l.map((s, i) => `<li><b>${esc(s.name)}</b> · every ${s.hours >= 168 ? 'week' : 'day'} · ${s.format.toUpperCase()} · <span class="muted">${esc(s.org)}${s.ranAt ? ` · last ${new Date(s.ranAt).toLocaleString()}` : ' · not run yet'}</span>${s.error ? ` <span class="bad-t">${esc(s.error)}</span>` : ''} <button class="btn sm ghost" data-del="${i}">🗑</button></li>`).join('')}</ul>` : '<span class="muted">None.</span>'; };
+    draw(sch);
+    if (x) k('add').onclick = async () => {
+      const l = await load('exportSchedules', []);
+      l.push({ id: `${Date.now().toString(36)}`, name: x.name, host: conn.host, org: conn.org?.Name || conn.host, hours: +k('h').value, format: k('f').value, ranAt: 0 });
+      await save('exportSchedules', l); draw(l); toast(`${x.name} scheduled`, 'ok');
+    };
+    body.addEventListener('click', async (e) => { const d = e.target.closest('[data-del]'); if (!d) return; const l = await load('exportSchedules', []); l.splice(+d.dataset.del, 1); await save('exportSchedules', l); draw(l); });
+  }
+  async function runScheduled(id) {
+    const s = (await load('exportSchedules', [])).find((x) => x.id === id);
+    const x = s && (await load('exportSaved', [])).find((y) => y.name === s.name);
+    if (!s || !x) { el('out').innerHTML = errorBox('This scheduled export no longer exists.'); return; }
+    if (s.host !== conn.host) { el('out').innerHTML = errorBox(`This export is for ${s.org}; log in there.`); return; }
+    if (!(await applySaved(x))) return;
+    await run(s.format === 'xlsx' ? 'xlsx' : 'csv', true);
+    setTimeout(() => window.close(), 5000); // opened by the schedule: close once the file is saved
+  }
   async function drawSaved() {
     const list = await load('exportSaved', []);
     el('saved').innerHTML = '<option value="">⭐ Saved exports…</option>' + list.map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
@@ -102,13 +140,7 @@ export function mount(root, ctx) {
     const list = await load('exportSaved', []);
     const x = list[+el('saved').value];
     if (!x) return;
-    if (!pickObject(x.object)) { toast(`${x.object} is not in this org`, 'info'); return; }
-    await new Promise((r) => setTimeout(r, 0));
-    const wait = async () => { for (let i = 0; i < 50 && !fields.length; i++) await new Promise((r) => setTimeout(r, 100)); };
-    await wait();
-    fields.forEach((f) => { f._on = x.fields.includes(f.name); });
-    el('where').value = x.where || ''; el('order').value = x.order || ''; el('limit').value = x.limit || '';
-    drawFields(); buildSoql();
+    if (!(await applySaved(x))) return;
     // A saved export is usually re-run as is: offer the one-click file.
     el('out').innerHTML = `<div class="card ex-prog"><b>⭐ ${esc(x.name)}</b> loaded <span class="muted mini">(${x.fields.length} fields${x.where ? ', with filters' : ''})</span>
       <div class="toolbar"><button class="btn primary sm" data-a="bulk">⚡ Run it now as Bulk CSV</button><button class="btn sm" data-a="export">⬇ CSV</button><button class="btn sm" data-a="xlsx">⬇ Excel</button></div></div>`;
@@ -425,6 +457,7 @@ export function mount(root, ctx) {
     if (act === 'copyxl') run('copy');
     if (act === 'savex') saveExport();
     if (act === 'delx') delExport();
+    if (act === 'schedx') scheduleDialog();
     if (act === 'preview') { el('ptitle').textContent = 'Preview'; run('preview'); }
     if (act === 'show') showRun();
     if (act === 'sxlsx') exportShown('xlsx');
@@ -449,6 +482,6 @@ export function mount(root, ctx) {
   }
   return {
     destroy() { sgs.forEach((x) => x.detach()); },
-    receive({ query }) { if (query) { el('soql').value = query; el('soql').dispatchEvent(new Event('input', { bubbles: true })); showRun(); } },
+    receive({ query, arg }) { if (/^xsched:\w+$/.test(arg || '')) { runScheduled(arg.slice(7)); return; } if (query) { el('soql').value = query; el('soql').dispatchEvent(new Event('input', { bubbles: true })); showRun(); } },
   };
 }

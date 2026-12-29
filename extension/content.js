@@ -251,7 +251,8 @@
               ${row('Record type', has('RecordTypeId') ? (r.RecordType ? `${ex(r.RecordType.Name)} <small class="mu">${ex(r.RecordType.DeveloperName)}</small>` : '<span class="mu">Master</span>') : '<span class="mu">Master (no record types on this object)</span>')}
               ${row('Owner', ex(r.Owner?.Name))}${row('Id', `<a data-ocopy="${ex(r.Id)}" title="Copy">${ex(r.Id)} 📋</a>`)}
               ${row('Created', r.CreatedDate ? when(r.CreatedDate, r.CreatedBy?.Name) : '')}${row('Modified', r.LastModifiedDate ? when(r.LastModifiedDate, r.LastModifiedBy?.Name) : '')}</div>
-              <div class="chs"><span class="mu" style="font-size:11px">Copy as</span><button class="ch" data-ocas="json" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Every field of this record as JSON">{ } JSON</button><button class="ch" data-ocas="where" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="A SOQL query for this record">WHERE Id</button><button class="ch" data-ocas="row" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Header + values of the fields you can set, ready to paste into Excel or Data Import">⇥ Import row</button></div></div>`
+              <div class="chs"><span class="mu" style="font-size:11px">Copy as</span><button class="ch" data-ocas="json" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Every field of this record as JSON">{ } JSON</button><button class="ch" data-ocas="where" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="A SOQL query for this record">WHERE Id</button><button class="ch" data-ocas="row" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Header + values of the fields you can set, ready to paste into Excel or Data Import">⇥ Import row</button></div>
+              <div class="chs"><button class="ch" data-ohist="${ex(o.name)}|${ex(t)}" title="The last tracked field changes: who, when, old and new value">🕘 Last changes</button></div><div data-ohout></div></div>`
             : '<div class="msg">No record with this Id that you can see.</div>';
         }
         const custom = /__(c|mdt|e|x|b)$/.test(o.name);
@@ -328,6 +329,24 @@
     });
     m.addEventListener('click', (e) => {
       const pb = e.target.closest('[data-pane]'); if (pb) { showPane(pb.dataset.pane); return; }
+      const hb = e.target.closest('[data-ohist]');
+      if (hb) {
+        const [obj, id] = hb.dataset.ohist.split('|'); const box = hb.closest('.cd').querySelector('[data-ohout]');
+        box.innerHTML = '<div class="msg">Reading field history…</div>';
+        (async () => {
+          let h = ''; let parent = '';
+          for (const c of obj.endsWith('__c') ? [obj.replace(/__c$/, '__History')] : [`${obj}History`, `${obj}FieldHistory`]) {
+            const d = await get(`/services/data/{v}/sobjects/${c}/describe`).catch(() => null);
+            const f = d && d.fields.find((x) => x.type === 'reference' && (x.referenceTo || []).includes(obj));
+            if (f) { h = c; parent = f.name; break; }
+          }
+          if (!h) { box.innerHTML = `<div class="msg">Field history is not turned on for ${ex(obj)}.</div>`; return; }
+          const r = await soql(`SELECT CreatedDate, CreatedBy.Name, Field, OldValue, NewValue FROM ${h} WHERE ${parent} = '${id}' AND Field != 'created' ORDER BY CreatedDate DESC LIMIT 5`);
+          box.innerHTML = r.records.length ? `<div class="kv">${r.records.map((x) => `<span>${ex(x.Field)}</span><span>${ex(x.OldValue ?? '—')} → <b>${ex(x.NewValue ?? '—')}</b><br><small class="mu">${ex(x.CreatedBy?.Name || '')} · ${ex(new Date(x.CreatedDate).toLocaleString())}</small></span>`).join('')}</div>`
+            : '<div class="msg">No tracked changes yet.</div>';
+        })().catch((err) => { box.innerHTML = `<div class="msg err">${ex(err.message)}</div>`; });
+        return;
+      }
       const ca = e.target.closest('[data-ocas]');
       if (ca) {
         const { ocas: how, oo: obj, oi: id } = ca.dataset;

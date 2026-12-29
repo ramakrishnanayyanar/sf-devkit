@@ -629,8 +629,48 @@ export function mount(root, ctx) {
       <h4>B. Who has risky permissions?</h4>
       <div class="chips-line">${RISKY_PERMS.map(([k, l], i) => `<label class="chk"><input type="checkbox" value="${k}" data-risky ${i < 9 ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>
       <div class="toolbar"><button class="btn primary" data-a="rrun">Run audit</button> <button class="btn" data-a="rcsv" data-el="rcsv" disabled>⬇ CSV</button></div>
-      <div data-el="rout"></div>`;
+      <div data-el="rout"></div>
+      <h4>C. Who has this access?</h4>
+      <div class="form-grid">
+        <label>Kind <select data-el="wkind"><option value="perm">System permission</option><option value="obj">Object access</option><option value="fld">Field access</option></select></label>
+        <label data-el="wwhatl">Permission API name <input class="input" data-el="wwhat" placeholder="ModifyAllData, ViewSetup, ApiEnabled…"></label>
+        <label data-el="wlvl" hidden>Level <select data-el="wlevel"></select></label>
+      </div>
+      <div class="toolbar"><button class="btn primary" data-a="wrun">Find users</button> <button class="btn" data-a="wcsv" data-el="wcsv" disabled>⬇ CSV</button></div>
+      <div data-el="wout"></div>`;
     const el = (n) => $(`[data-el="${n}"]`, p);
+    let whoRows = [];
+    const WLEVELS = { obj: [['Read', 'Read'], ['Create', 'Create'], ['Edit', 'Edit'], ['Delete', 'Delete'], ['ViewAllRecords', 'View All'], ['ModifyAllRecords', 'Modify All']], fld: [['Read', 'Read'], ['Edit', 'Edit']] };
+    el('wkind').addEventListener('change', () => {
+      const k = el('wkind').value;
+      el('wwhatl').firstChild.textContent = { perm: 'Permission API name ', obj: 'Object API name ', fld: 'Field (Object.Field) ' }[k];
+      el('wwhat').placeholder = { perm: 'ModifyAllData, ViewSetup, ApiEnabled…', obj: 'Account', fld: 'Account.AnnualRevenue' }[k];
+      el('wlvl').hidden = k === 'perm';
+      if (k !== 'perm') el('wlevel').innerHTML = WLEVELS[k].map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+    });
+    async function runWho() {
+      const k = el('wkind').value; const what = el('wwhat').value.trim().replace(/^Permissions/i, ''); const lvl = el('wlevel').value;
+      const ok = k === 'fld' ? /^\w+\.\w+$/.test(what) : /^\w+$/.test(what);
+      if (!ok) { el('wout').innerHTML = errorBox(k === 'fld' ? 'Type the field as Object.Field' : 'Type an API name'); return; }
+      const sub = k === 'perm' ? `SELECT Id FROM PermissionSet WHERE Permissions${what} = true`
+        : k === 'obj' ? `SELECT ParentId FROM ObjectPermissions WHERE SobjectType = '${what}' AND Permissions${lvl} = true`
+          : `SELECT ParentId FROM FieldPermissions WHERE Field = '${what}' AND Permissions${lvl} = true`;
+      el('wout').innerHTML = spinner('Finding users…');
+      try {
+        const r = await conn.query(`SELECT Assignee.Name, Assignee.Username, Assignee.Profile.Name, PermissionSet.Label, PermissionSet.IsOwnedByProfile, PermissionSet.Type, PermissionSetGroup.MasterLabel FROM PermissionSetAssignment WHERE Assignee.IsActive = true AND PermissionSetId IN (${sub}) ORDER BY Assignee.Name LIMIT 5000`);
+        const by = new Map();
+        for (const x of r.records) {
+          const via = x.PermissionSet?.IsOwnedByProfile ? `👤 Profile: ${x.Assignee?.Profile?.Name || ''}` : x.PermissionSetGroup ? `🧩 Group: ${x.PermissionSetGroup.MasterLabel}` : `🔑 ${x.PermissionSet?.Label || ''}`;
+          const u = by.get(x.Assignee.Username) || { name: x.Assignee.Name, username: x.Assignee.Username, profile: x.Assignee.Profile?.Name || '', via: [] };
+          if (!u.via.includes(via)) u.via.push(via);
+          by.set(x.Assignee.Username, u);
+        }
+        whoRows = [...by.values()].map((u) => ({ ...u, from: u.via.join(' · ') }));
+        const label = k === 'perm' ? what : `${(WLEVELS[k].find(([v]) => v === lvl) || [, lvl])[1]} on ${what}`;
+        el('wout').innerHTML = whoRows.length ? `<p class="muted"><b>${whoRows.length}</b> active user(s) have <b>${esc(label)}</b>.${r.records.length >= 5000 ? ' Showing the first 5,000 assignments.' : ''}</p>${table([{ key: 'name', label: 'User' }, { key: 'username', label: 'Username' }, { key: 'profile', label: 'Profile' }, { key: 'from', label: 'Given by' }], whoRows)}` : empty(`No active user has ${esc(label)}.`, '✅');
+        el('wcsv').disabled = !whoRows.length;
+      } catch (e) { el('wout').innerHTML = errorBox(/No such column|INVALID_FIELD/.test(e.message) ? `${what} is not a ${k === 'perm' ? 'system permission' : k === 'obj' ? 'object' : 'field'} Salesforce knows. ${e.message}` : e); }
+    }
     let found = [];
     let user = null;
     let trace = null; // { cols, rows, summary }
@@ -761,6 +801,8 @@ export function mount(root, ctx) {
       if (!a) return;
       if (a.dataset.a === 'erun') runTrace();
       if (a.dataset.a === 'rrun') runRisky();
+      if (a.dataset.a === 'wrun') runWho();
+      if (a.dataset.a === 'wcsv') download(`who_has_access_${stamp()}.csv`, toCSV([{ key: 'name', label: 'User' }, { key: 'username', label: 'Username' }, { key: 'profile', label: 'Profile' }, { key: 'from', label: 'Given by' }], whoRows));
       if (a.dataset.a === 'ecsv' && trace) download(`access_trace_${user ? user.Username : ''}_${stamp()}.csv`, toCSV(traceCols(), traceCsvRows()));
       if (a.dataset.a === 'erep' && trace) {
         const catName = (CATEGORIES.find(([k]) => k === trace.cat) || [, trace.cat])[1];

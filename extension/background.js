@@ -246,3 +246,29 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   await chrome.storage.local.set({ watches });
   if (changed) { chrome.action.setBadgeBackgroundColor({ color: '#0b5cab' }); chrome.action.setBadgeText({ text: '●' }); }
 });
+
+// ---------- ⏰ Scheduled Data Export: a saved export re-run every day or week ----------
+// The file is made by the app page (it opens in a background tab, exports, then closes), so no download permission is needed.
+const EXPORT_ALARM = 'sfdk-exports';
+async function ensureExportAlarm() {
+  const { exportSchedules = [] } = await chrome.storage.local.get('exportSchedules');
+  if (exportSchedules.length) chrome.alarms.create(EXPORT_ALARM, { periodInMinutes: 30 });
+  else chrome.alarms.clear(EXPORT_ALARM);
+}
+chrome.runtime.onStartup?.addListener(() => { ensureExportAlarm().catch(() => {}); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.exportSchedules) ensureExportAlarm().catch(() => {}); });
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== EXPORT_ALARM) return;
+  const { exportSchedules = [] } = await chrome.storage.local.get('exportSchedules');
+  let changed = false;
+  for (const s of exportSchedules) {
+    if (!isSalesforceApiHost(s.host) || Date.now() - (s.ranAt || 0) < (s.hours || 24) * 3600e3 - 60e3) continue;
+    const c = await chrome.cookies.get({ url: `https://${s.host}/`, name: 'sid' }).catch(() => null);
+    changed = true;
+    if (!c || !c.value) { s.error = 'Not logged in to the org when the export was due; it runs when you log in again.'; continue; }
+    s.ranAt = Date.now(); s.error = '';
+    chrome.tabs.create({ url: chrome.runtime.getURL(`app.html?from=${encodeURIComponent(s.host)}&arg=${encodeURIComponent(`xsched:${s.id}`)}#export`), active: false });
+  }
+  if (changed) await chrome.storage.local.set({ exportSchedules });
+});
+
