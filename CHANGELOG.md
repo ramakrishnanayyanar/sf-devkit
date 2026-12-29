@@ -5,6 +5,9 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
+## 2.8.22 – 28 December 2026
+- 2.8.21 was already published on the Chrome Web Store, so this round ships as 2.8.22. Full notes: release-notes/SECURITY-RELEASE-2.8.22.md
+
 ## 2.8.21 – 28 December 2026
 - **Added:** On-page menu Quick tabs: Object (record type, owner, created/modified), Users (Login as, incognito), Query, Org. Smaller page button; menu fits small screens; search opens on the side.
 - **Added:** Data Export: searchable multi-select field picker for objects with hundreds of fields, filter builder with AND / OR / custom logic, Run shows rows full width, readable dates, SOQL → Data Export button.
