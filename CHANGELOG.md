@@ -5,6 +5,12 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
+## 2.8.23 – 29 December 2026
+- **Fixed:** Data Import lists every object (FieldPermissions, ObjectPermissions…) and accepts an API name typed by hand.
+- **Fixed:** Sharing Settings: sharing rules show as a tree grouped by criteria / record owner, one rule per line.
+- **Added:** Data Import: API type (Enterprise, Tooling, or Metadata for Custom Metadata __mdt with Upsert / Delete Metadata), custom headers, numbered steps, and a "Columns your data needs" box that says which columns are required and why. Options moved under one fold.
+- Full notes: release-notes/SECURITY-RELEASE-2.8.23.md
+
 ## 2.8.22 – 28 December 2026
 - 2.8.21 was already published on the Chrome Web Store, so this round ships as 2.8.22. Full notes: release-notes/SECURITY-RELEASE-2.8.22.md
 

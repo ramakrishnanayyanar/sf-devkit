@@ -1066,3 +1066,14 @@ div.ex-lbl .ex-seg { margin: 0 0 0 auto; width: auto; } div.ex-lbl .ex-seg butto
 .ex-logic { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; } .ex-logic .ex-seg { margin: 0; width: auto; } .ex-logic .ex-seg button { flex: none; padding: 3px 12px; }
 .ex-logic .input { width: 220px; } .ex-seg button.on { background: var(--brand); color: #fff; }
 .bad-t { color: var(--bad); }
+.imp-need { margin: 0 0 12px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: var(--radius); background: var(--brand-2); font-size: 12.5px; } .imp-need:empty { display: none; }
+.imp-opt { margin: 8px 0 10px; } .imp-opt > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); } .imp-opt .form-grid { margin-top: 8px; }
+.sh-tree { margin: 6px 0 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 260px; max-width: 420px; }
+.sh-grp { font-size: 12px; font-weight: 600; margin: 2px 0; }
+.sh-grp + .sh-rules + .sh-grp, .sh-rules + .sh-grp { margin-top: 8px; }
+.sh-rules { list-style: none; margin: 2px 0 0 6px; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+.sh-rules li { position: relative; display: flex; align-items: center; gap: 4px; font-size: 12px; padding: 3px 4px; border-radius: 6px; }
+.sh-rules li::before { content: ''; position: absolute; left: -12px; top: 50%; width: 10px; border-top: 2px solid var(--line); }
+.sh-rules li:hover { background: var(--brand-2); }
+.sh-rn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.sh-ic { text-decoration: none; flex-shrink: 0; padding: 0 3px; border-radius: 4px; opacity: .65; } .sh-ic:hover { opacity: 1; background: var(--panel); }

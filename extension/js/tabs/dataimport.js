@@ -2,6 +2,7 @@ import { downloadXlsx, readXlsx } from '../xlsx.js';
 import { $, esc, spinner, errorBox, table, toCSV, download, stamp, toast, load, save, copyText, errorHint, safeCell } from '../util.js';
 import { confirmWrite } from '../guard.js';
 import { runBulk, BULK_AUTO_ROWS } from '../bulk.js';
+import { xmlEsc } from '../sf.js';
 import { isCmdt, cmdtFields, deployCmdt } from '../cmdt.js';
 
 /** Loose key for matching a column header to a field: 'Close Date' ~ 'CloseDate' ~ 'close_date__c' */
@@ -55,6 +56,8 @@ export function parseCSV(text) {
 }
 
 const ACTIONS = { insert: 'Insert', update: 'Update (needs Id)', upsert: 'Upsert (external Id)', delete: 'Delete (needs Id)', undelete: 'Undelete (needs Id)' };
+const TOOLING_ACTIONS = { insert: 'Insert', update: 'Update (needs Id)', delete: 'Delete (needs Id)' };
+const METADATA_ACTIONS = { deploy: 'Upsert Metadata', mddelete: 'Delete Metadata' };
 const NEEDS_ID = ['update', 'delete', 'undelete'];
 const DONE = { insert: 'Inserted', update: 'Updated', upsert: 'Upserted', delete: 'Deleted', undelete: 'Undeleted' };
 // Result columns added to the right of the data, as Salesforce Inspector does; columns starting with __ are never imported.
@@ -166,6 +169,23 @@ export function checkRows(header, data, map, fields, action) {
  * Rows the file repeats: the same Id or External Id twice (update / upsert / delete would hit one record twice,
  * and Salesforce fails the second), or the same full row twice on insert (a copy). Pure.
  */
+/** Upsert / delete metadata results: [{fullName, success, created, error}] in request order. */
+export function metadataResults(doc) {
+  return [...doc.getElementsByTagNameNS('*', 'result')].map((r) => {
+    const t = (n) => r.getElementsByTagNameNS('*', n)[0]?.textContent || '';
+    return { fullName: t('fullName'), success: t('success') === 'true', created: t('created') === 'true', error: [...r.getElementsByTagNameNS('*', 'errors')].map((e) => e.getElementsByTagNameNS('*', 'message')[0]?.textContent).filter(Boolean).join('; ') };
+  });
+}
+/** Which columns an import needs, and why. md = Custom Metadata. */
+export function neededColumns(fields, action, ext = 'Id', md = false) {
+  if (action === 'mddelete') return { need: ['DeveloperName'], why: 'Only DeveloperName is used: each named Custom Metadata record is deleted.' };
+  if (md) return { need: ['DeveloperName', 'MasterLabel'], why: 'Custom Metadata records are matched by DeveloperName; MasterLabel is the label shown in Setup.' };
+  const req = (fields || []).filter((f) => f.createable && f.nillable === false && !f.defaultedOnCreate && f.type !== 'boolean').map((f) => f.name);
+  if (action === 'insert') return { need: req, why: req.length ? 'Salesforce rejects a new record when one of these required fields is empty.' : 'This object has no required fields: map only the fields you want to set.' };
+  if (action === 'upsert') return { need: [...new Set([ext || 'Id', ...req])], why: `${ext || 'Id'} decides update or insert: a row that matches an existing record is updated, otherwise a new one is created, which then needs the required fields.` };
+  return { need: ['Id'], why: action === 'update' ? 'Each row is matched to its record by Id. Map only the fields you want to change.' : `Only the record Id is used to ${action} each row; other columns are ignored.` };
+}
+
 export function fileDupes(header, data, map, action, extId = '') {
   const out = [];
   const keyCol = action === 'insert' ? -1 : map.indexOf(action === 'upsert' && extId ? extId : 'Id');
@@ -207,31 +227,48 @@ export function mount(root, ctx) {
     <div class="pane-head"><h2>📥 Data Import</h2>
       <p class="sub">Paste cells from Excel, or load an .xlsx or .csv file. Insert, update, upsert, delete or undelete records. Columns are matched to fields (your mapping is remembered), the Id column is found for you, and each row gets __Status, __Id, __Action and __Errors so you can copy the results back next to your data. Custom Metadata (__mdt) records are deployed.</p></div>
     ${prod ? '<div class="error-box">⚠️ Connected to <b>PRODUCTION</b>: changes are real and immediate.</div>' : ''}
-    <div class="form-grid">
-      <label>Object <input class="input" list="imp-objs" data-el="objq" placeholder="Search objects… (or paste data with Ids first)"><datalist id="imp-objs"></datalist><select data-el="obj" hidden><option value=""></option></select></label>
-      <label>Action <select data-el="action">${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-      <label data-el="extWrap" style="display:none">External Id field <select data-el="ext"></select></label>
-      <label>Batch size <input class="input" type="number" min="1" max="200" value="200" data-el="batch"></label>
-      <label>Threads <input class="input" type="number" min="1" max="6" value="4" data-el="threads"></label>
-      <label title="Bulk API 2.0 suits big loads (10,000+ rows): Salesforce processes the rows in the background. Assignment rules and the duplicate-rule option work only with REST.">API <select data-el="api"><option value="auto">Auto (Bulk API from 10,000 rows)</option><option value="rest">REST (200 rows per call)</option><option value="bulk">Bulk API 2.0</option></select></label>
-      <label class="chk"><input type="checkbox" data-el="blanks"> Blank cells set field to null</label>
-      <label class="chk"><input type="checkbox" data-el="assign"> Run assignment rules (Case, Lead, Account)</label>
-      <label class="chk"><input type="checkbox" data-el="dupes"> Save even if a duplicate rule warns</label>
+    <div class="card ex-top">
+      <div class="ex-r1">
+        <label class="ex-lbl" title="Enterprise: your org's records (Account, FieldPermissions…). Tooling: setup objects such as ApexClass, CustomField or ValidationRule, inserted, updated or deleted one row per call."><span><span class="ex-n">1</span>API type</span><select data-el="apitype"><option value="">Enterprise (default)</option><option value="tooling">Tooling</option><option value="metadata">Metadata</option></select></label>
+        <label class="ex-lbl"><span><span class="ex-n">2</span>Object</span><input class="input" list="imp-objs" data-el="objq" placeholder="Type to search, e.g. Account or FieldPermissions"><datalist id="imp-objs"></datalist><select data-el="obj" hidden><option value=""></option></select></label>
+        <label class="ex-lbl"><span><span class="ex-n">3</span>Action</span><select data-el="action">${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      </div>
+      <label class="ex-lbl" data-el="extWrap" style="display:none;max-width:320px;margin-bottom:10px">External Id field <select data-el="ext"></select></label>
+      <div data-el="need" class="imp-need"></div>
+      <div class="ex-lbl" style="margin-bottom:4px"><span><span class="ex-n">4</span>Data</span></div>
+      <div class="toolbar" style="margin:0 0 6px"><input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-el="file"><span class="muted">First row = field API names or labels. Columns whose header starts with __ are skipped.</span></div>
+      <textarea class="code" rows="6" data-el="csv" placeholder="Paste cells from Excel here, for example:&#10;Id&#9;Name&#9;Industry&#10;001xx000003DHPh&#9;Edge Corp&#9;Banking"></textarea>
+      <details class="imp-opt"><summary>⚙ Options: batch size, threads, nulls, rules</summary>
+        <div class="form-grid">
+          <label data-el="apiWrap" title="Bulk API 2.0 suits big loads (10,000+ rows): Salesforce processes the rows in the background. Assignment rules and the duplicate-rule option work only with REST.">Send with <select data-el="api"><option value="auto">Auto (Bulk API from 10,000 rows)</option><option value="rest">REST (200 rows per call)</option><option value="bulk">Bulk API 2.0</option></select></label>
+          <label>Batch size <input class="input" type="number" min="1" max="200" value="200" data-el="batch"></label>
+          <label>Threads <input class="input" type="number" min="1" max="6" value="4" data-el="threads"></label>
+          <label class="chk"><input type="checkbox" data-el="blanks"> Blank cells set field to null</label>
+          <label class="chk"><input type="checkbox" data-el="assign"> Run assignment rules (Case, Lead, Account)</label>
+          <label class="chk"><input type="checkbox" data-el="dupes"> Save even if a duplicate rule warns</label>
+          <label data-el="hdrWrap" style="grid-column:1/-1">Custom headers <textarea class="code" rows="2" data-el="hdrs" placeholder="One per line, Name: value. For example:&#10;Sforce-Auto-Assign: FALSE&#10;Sforce-Duplicate-Rule-Header: allowSave=true"></textarea></label>
+        </div>
+      </details>
+      <div class="toolbar" style="margin-bottom:0"><button class="btn primary" data-a="parse">Preview & map fields →</button></div>
     </div>
-    <div class="toolbar"><input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-el="file"><span class="muted">First row = field API names or labels. Columns whose header starts with __ are skipped.</span></div>
-    <textarea class="code" rows="6" data-el="csv" placeholder="Paste here, for example:&#10;Id&#9;Name&#9;Industry&#10;001xx000003DHPh&#9;Edge Corp&#9;Banking"></textarea>
-    <div class="toolbar"><button class="btn" data-a="parse">Preview & map fields</button></div>
     <div data-el="map"></div>
     <div data-el="out"></div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
 
   let objects = [];
   const prefixes = {};
-  conn.describeGlobal().then((g) => {
-    g.sobjects.forEach((o) => { if (o.keyPrefix) prefixes[o.keyPrefix] = o.label; });
-    objects = g.sobjects.filter((o) => o.createable || o.updateable || o.deletable || isCmdt(o.name)).sort((a, b) => a.label.localeCompare(b.label));
-    $('#imp-objs', root).innerHTML = objects.map((o) => `<option value="${esc(o.name)}">${esc(o.label)}</option>`).join('');
-  }).catch((e) => { el('out').innerHTML = errorBox(e); });
+  const tooling = () => el('apitype').value === 'tooling';
+  const mdapi = () => el('apitype').value === 'metadata';
+  function loadObjects() {
+    objects = [];
+    $('#imp-objs', root).innerHTML = '';
+    conn.describeGlobal(tooling()).then((g) => {
+      g.sobjects.forEach((o) => { if (o.keyPrefix) prefixes[o.keyPrefix] = o.label; });
+      objects = g.sobjects.filter((o) => (mdapi() ? isCmdt(o.name) : tooling() || !isCmdt(o.name))).sort((a, b) => a.label.localeCompare(b.label));
+      $('#imp-objs', root).innerHTML = objects.map((o) => `<option value="${esc(o.name)}">${esc(o.label)}</option>`).join('');
+    }).catch((e) => { el('out').innerHTML = errorBox(e); });
+  }
+  loadObjects();
   // silent: the caller loads the fields itself (the change handler would clear the mapping being drawn)
   function setObject(o, silent = false) {
     el('objq').value = o.name;
@@ -240,10 +277,14 @@ export function mount(root, ctx) {
     el('obj').value = o.name;
     if (!silent) el('obj').dispatchEvent(new Event('change', { bubbles: true }));
   }
-  el('objq').addEventListener('change', () => {
-    const k = el('objq').value.trim().toLowerCase();
-    const o = objects.find((x) => x.name.toLowerCase() === k) || objects.find((x) => x.label.toLowerCase() === k);
-    if (!o) { toast('Pick an object from the list', 'info'); return; }
+  el('objq').addEventListener('change', async () => {
+    const q = el('objq').value.trim(), k = q.toLowerCase();
+    let o = objects.find((x) => x.name.toLowerCase() === k) || objects.find((x) => x.label.toLowerCase() === k);
+    // Not in the list (e.g. FieldPermissions, ObjectPermissions): describe the typed API name directly, like Inspector does.
+    if (!o && /^[A-Za-z][\w]*$/.test(q) && mdapi() === isCmdt(q)) {
+      try { const d = await conn.describe(q, tooling()); o = { name: d.name, label: d.label, keyPrefix: d.keyPrefix, createable: d.createable, updateable: d.updateable, deletable: d.deletable }; objects.push(o); } catch (e) { /* not an object */ }
+    }
+    if (!o) { toast(isCmdt(q) && !mdapi() ? 'Custom Metadata (__mdt): choose API type Metadata' : !isCmdt(q) && mdapi() ? 'API type Metadata lists Custom Metadata (__mdt) types only' : `No object named "${q}" in this org`, 'info'); return; }
     setObject(o);
   });
   const memKey = () => `importMap:${el('obj').value}`;
@@ -253,18 +294,27 @@ export function mount(root, ctx) {
     const name = el('obj').value;
     fields = [];
     if (!name) return;
-    const d = await conn.describe(name);
+    const d = await conn.describe(name, tooling());
     fields = d.fields;
     el('ext').innerHTML = fields.filter((f) => f.externalId || f.idLookup).map((f) => `<option ${f.name === 'Id' ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
   }
 
   function syncAction() {
     const md = isCmdt(el('obj').value);
-    el('action').innerHTML = md ? '<option value="deploy">Create or update (deploy by DeveloperName)</option>'
-      : Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+    el('action').innerHTML = Object.entries(md || mdapi() ? METADATA_ACTIONS : tooling() ? TOOLING_ACTIONS : ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
     el('extWrap').style.display = el('action').value === 'upsert' ? '' : 'none';
+    for (const n of ['apiWrap', 'assign', 'dupes', 'hdrWrap']) (n.endsWith('Wrap') ? el(n) : el(n).closest('label')).style.display = tooling() || mdapi() ? 'none' : '';
+    root.querySelector('.imp-opt').style.display = mdapi() ? 'none' : '';
+    showNeed();
   }
-  function syncExt() { el('extWrap').style.display = el('action').value === 'upsert' ? '' : 'none'; }
+  function syncExt() { el('extWrap').style.display = el('action').value === 'upsert' ? '' : 'none'; showNeed(); }
+  function showNeed() {
+    const box = el('need');
+    if (!el('obj').value || !fields.length) { box.innerHTML = ''; return; }
+    const { need, why } = neededColumns(fields, el('action').value, el('ext').value, isCmdt(el('obj').value));
+    const label = (n) => fields.find((f) => f.name === n)?.label || n;
+    box.innerHTML = `<b>Columns your data needs:</b> ${need.length ? need.map((n) => `<span class="ex-chip" title="${esc(label(n))}" style="padding-right:9px">${esc(n)}</span>`).join(' ') : '<span class="muted">none required</span>'}<div class="muted" style="margin-top:4px">💡 ${esc(why)}</div>`;
+  }
 
   function readRows() { return el('csv')._rows || parseCSV(el('csv').value); }
 
@@ -284,7 +334,7 @@ export function mount(root, ctx) {
       else { toast('Choose an object first', 'info'); return; }
     }
     if (!fields.length) await loadFields();
-    if (!actionTouched && el('action').value === 'insert' && !isCmdt(el('obj').value)) {
+    if (!mdapi() && !actionTouched && el('action').value === 'insert' && !isCmdt(el('obj').value)) {
       const c = detectIdColumn(header, data, objInfo().keyPrefix, el('obj').value);
       if (c >= 0 && data.some((r) => isSfId(r[c]) && String(r[c]).trim().startsWith(objInfo().keyPrefix || ''))) {
         el('action').value = 'update'; syncExt();
@@ -297,7 +347,7 @@ export function mount(root, ctx) {
     const usable = fields.filter((f) => (f.name === 'Id' && (md || action !== 'insert')) || (md ? (f.name === 'DeveloperName' || f.name === 'MasterLabel' || /__c$/.test(f.name)) : action === 'insert' ? f.createable : f.updateable || f.createable || f.idLookup));
     const memory = await load(memKey(), {});
     const matched = header.map((h) => (h.startsWith('__') ? '' : matchField(h, usable, memory)));
-    if (!md && action !== 'insert' && !matched.includes('Id')) {
+    if (!md && !mdapi() && action !== 'insert' && !matched.includes('Id')) {
       const c = detectIdColumn(header, data, objInfo().keyPrefix, el('obj').value);
       if (c >= 0 && !header[c].startsWith('__')) matched[c] = 'Id';
     }
@@ -318,7 +368,7 @@ export function mount(root, ctx) {
     { key: 't', label: 'Type', render: (r, i) => { const f = fields.find((x) => x.name === matched[i]); return esc(f ? f.type + (f.nillable === false && f.createable && !f.defaultedOnCreate && f.type !== 'boolean' ? ' · required' : '') : ''); } },
     { key: 's', label: 'Sample', render: (r, i) => `<span class="${matched[i] ? '' : 'muted'}">${esc((data[0] || [])[i] ?? '')}</span>` },
   ], header.map((h) => ({ h })))}
-      <div class="toolbar"><button class="btn" data-a="check" title="Checks required fields, lengths, numbers, dates, emails, Ids and picklist values against the field definitions. Nothing is saved.">🔍 Check rows first</button>${['insert', 'update'].includes(action) && !md ? '<button class="btn" data-a="dryrun" title="Salesforce saves the first rows for real (validation rules, triggers, flows, duplicate rules) and then undoes everything. Nothing is kept.">🧪 Test run on Salesforce</button>' : ''}<button class="btn primary" data-a="run">▶ Run ${esc(md ? 'deploy' : ACTIONS[action])}</button><button class="btn" data-a="stop">■ Stop</button></div>`;
+      <div class="toolbar"><button class="btn" data-a="check" ${METADATA_ACTIONS[action] ? 'hidden' : ''} title="Checks required fields, lengths, numbers, dates, emails, Ids and picklist values against the field definitions. Nothing is saved.">🔍 Check rows first</button>${['insert', 'update'].includes(action) && !md ? '<button class="btn" data-a="dryrun" title="Salesforce saves the first rows for real (validation rules, triggers, flows, duplicate rules) and then undoes everything. Nothing is kept.">🧪 Test run on Salesforce</button>' : ''}<button class="btn primary" data-a="run">▶ Run ${esc(METADATA_ACTIONS[action] || ACTIONS[action] || action)}</button><button class="btn" data-a="stop">■ Stop</button></div>`;
   }
 
   function convert(f, v) {
@@ -381,6 +431,21 @@ export function mount(root, ctx) {
   // ↩ Undo the last run: delete what was inserted, put back old values of what was updated, undelete what was deleted.
   let undo = null; // {obj, kind: 'delete'|'update'|'undelete', ids?, recs?}
   const UNDO_MAX = 10000; // shortcut: old values are read before an update only up to 10,000 rows; larger runs have no Undo.
+  // Tooling API has no collection DML here: one call per row, each answered like a composite result.
+  async function toolingRows(obj, action, idx, buildRec, ids) {
+    const one = async (i, k) => {
+      try {
+        const { attributes, Id, ...body } = buildRec(i);
+        const base = `/sobjects/${encodeURIComponent(obj)}/`;
+        if (action === 'insert') { const r = await conn.tooling(base, { method: 'POST', body }); return { success: true, id: r?.id }; }
+        await conn.tooling(base + encodeURIComponent(ids[k]), action === 'delete' ? { method: 'DELETE' } : { method: 'PATCH', body });
+        return { success: true, id: ids[k] };
+      } catch (e) { return { success: false, errors: [{ statusCode: e.code || '', message: e.message }] }; }
+    };
+    const out = [];
+    for (let k = 0; k < idx.length; k++) out.push(await one(idx[k], k));
+    return out;
+  }
   async function oldValues(obj, ids, fieldNames) {
     const out = [];
     const cols = [...new Set(['Id', ...fieldNames.filter((f) => f && f !== 'Id')])];
@@ -417,6 +482,7 @@ export function mount(root, ctx) {
     header.forEach((h, i) => { if (h.startsWith('__')) return; if (map[i]) memory[h] = map[i]; else delete memory[h]; });
     save(memKey(), memory).catch(() => {});
     if (action === 'deploy') { await runCmdt(obj, map); return; }
+    if (action === 'mddelete') { await runMetadata(obj, map, onlyFailed); return; }
     const idCol = map.indexOf('Id');
     if (NEEDS_ID.includes(action) && idCol < 0) { toast('Map the column that holds record Ids to Id', 'bad'); return; }
     const ext = el('ext').value;
@@ -428,6 +494,7 @@ export function mount(root, ctx) {
     const hdrs = {};
     if (el('assign').checked) hdrs['Sforce-Auto-Assign'] = 'TRUE';
     if (el('dupes').checked) hdrs['Sforce-Duplicate-Rule-Header'] = 'allowSave=true';
+    for (const line of el('hdrs').value.split('\n')) { const m = /^\s*([A-Za-z][\w-]*)\s*:\s*(.+?)\s*$/.exec(line); if (m) hdrs[m[1]] = m[2]; }
     const keyPrefix = objInfo().keyPrefix;
     // Check rows before sending, so one bad Id does not fail a whole batch.
     const send = [];
@@ -450,12 +517,12 @@ export function mount(root, ctx) {
     // read old values now so an update can be undone
     undo = null; dupRules = null;
     let before = null;
-    if (action === 'update' && send.length <= UNDO_MAX) {
+    if (action === 'update' && send.length <= UNDO_MAX && !tooling()) {
       out0(spinner('Saving the current values so you can undo…'));
       try { before = await oldValues(obj, send.map((i) => String(data[i][idCol]).trim()), map); } catch { before = null; }
     }
     const api = el('api').value;
-    const bulk = action !== 'undelete' && (api === 'bulk' || (api === 'auto' && send.length >= BULK_AUTO_ROWS));
+    const bulk = !tooling() && action !== 'undelete' && (api === 'bulk' || (api === 'auto' && send.length >= BULK_AUTO_ROWS));
     if (bulk) {
       stop = false; running = true;
       const out = el('out');
@@ -498,7 +565,8 @@ export function mount(root, ctx) {
         let r;
         try {
           const ids = () => idx.map((i) => String(data[i][idCol]).trim());
-          if (action === 'delete') r = await conn.deleteRecords(ids());
+          if (tooling()) r = await toolingRows(obj, action, idx, buildRec, ids());
+          else if (action === 'delete') r = await conn.deleteRecords(ids());
           else if (action === 'undelete') r = await conn.undeleteRecords(ids());
           else {
             const recs = idx.map(buildRec);
@@ -606,6 +674,8 @@ export function mount(root, ctx) {
     const sh = e.target.closest('[data-show]');
     if (sh) { show[sh.dataset.show] = sh.checked; drawResults(); return; }
     if (e.target.matches('[data-el="obj"]')) { el('map').innerHTML = ''; try { await loadFields(); } catch (err) { toast(err.message, 'bad'); } syncAction(); }
+    if (e.target.matches('[data-el="ext"]')) showNeed();
+    if (e.target.matches('[data-el="apitype"]')) { el('objq').value = ''; el('obj').innerHTML = '<option value=""></option>'; fields = []; el('map').innerHTML = ''; actionTouched = false; loadObjects(); syncAction(); return; }
     if (e.target.matches('[data-el="action"]')) { actionTouched = true; syncExt(); if (header.length) parse().catch((err) => toast(err.message, 'bad')); }
     if (e.target.matches('[data-el="file"]') && e.target.files[0]) {
       const f = e.target.files[0];
@@ -626,6 +696,28 @@ export function mount(root, ctx) {
   // Pasting data maps it straight away.
   el('csv').addEventListener('paste', () => setTimeout(() => parse().catch((err) => toast(err.message, 'bad')), 0));
 
+  // Delete Custom Metadata records: Metadata API type CustomMetadata, fullName = Type.DeveloperName (type without __mdt).
+  async function runMetadata(obj, map, onlyFailed) {
+    const di = map.indexOf('DeveloperName');
+    if (di < 0) { toast('Map a column to DeveloperName', 'bad'); return; }
+    const base = obj.replace(/__mdt$/, '');
+    const rows = data.map((_, i) => i).filter((i) => String(data[i][di] || '').trim() && (!onlyFailed || res[i]?.status === 'Failed'));
+    if (!rows.length) { toast('No rows with a DeveloperName', 'info'); return; }
+    if (!(await confirmWrite(conn, `Delete ${rows.length} ${obj} record(s) in ${conn.org?.Name || conn.host}${prod ? ' (PRODUCTION)' : ''}? Deleted Custom Metadata records cannot be restored from here.`))) return;
+    rows.forEach((i) => { res[i] = { status: 'Queued', id: '', action: '', error: '' }; });
+    running = true; stop = false;
+    for (let k = 0; k < rows.length && !stop; k += 10) { // the Metadata API takes 10 components per call
+      const part = rows.slice(k, k + 10);
+      el('out').innerHTML = spinner(`Delete Metadata: ${k} of ${rows.length}…`);
+      try {
+        const out = metadataResults(await conn.soap(`<met:deleteMetadata><met:type>CustomMetadata</met:type>${part.map((i) => `<met:fullNames>${xmlEsc(`${base}.${String(data[i][di]).trim()}`)}</met:fullNames>`).join('')}</met:deleteMetadata>`));
+        part.forEach((i, j) => { const x = out[j] || { success: false, error: 'No result returned for this row' }; res[i] = { status: x.success ? 'Succeeded' : 'Failed', id: String(data[i][di]).trim(), action: x.success ? 'Deleted' : '', error: x.error }; });
+      } catch (e) { part.forEach((i) => { res[i] = { status: 'Failed', id: '', action: '', error: e.message }; }); }
+    }
+    rows.forEach((i) => { if (res[i].status === 'Queued') res[i] = { status: 'Skipped', id: '', action: '', error: 'Stopped before this row was sent' }; });
+    running = false; undo = null;
+    drawResults();
+  }
   async function runCmdt(obj, map) {
     const di = map.indexOf('DeveloperName');
     if (di < 0) { toast('Map a column to DeveloperName', 'bad'); return; }
