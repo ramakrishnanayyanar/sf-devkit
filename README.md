@@ -4,7 +4,7 @@ A free browser extension for Salesforce developers and admins. Deployments, data
 
 [![Chrome Web Store](https://img.shields.io/badge/Chrome-Install-4285F4)](https://chromewebstore.google.com/detail/sf-devkit-deployments-soq/jknfnlpmfigoalnicgdcdbigjmcbajmo)
 [![Microsoft Edge](https://img.shields.io/badge/Edge-Install-0078D7)](https://microsoftedge.microsoft.com/addons/detail/sf-devkit-deployments-/mfnepionepbdkiiepahjllfjenkgnfam)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25227202.svg)](https://doi.org/10.5281/zenodo.25227202)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25227201.svg)](https://doi.org/10.5281/zenodo.25227201)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 **Free forever. No paid tier, no account, no tracking.**
@@ -112,7 +112,7 @@ SF DevKit is an independent tool and is not affiliated with or endorsed by Sales
 
 ## Citation
 
-Archived on Zenodo: [10.5281/zenodo.25227202](https://doi.org/10.5281/zenodo.25227202). GitHub's "Cite this repository" button uses `CITATION.cff`.
+Archived on Zenodo: [10.5281/zenodo.25227201](https://doi.org/10.5281/zenodo.25227201). GitHub's "Cite this repository" button uses `CITATION.cff`.
 
 ## License
 
