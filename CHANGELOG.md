@@ -8,6 +8,7 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 ## 2.8.24 – 29 December 2026
 - **Added:** Data Import: live ✅/❌ mapping with the columns still needed, Excel template, lookup by Name (Account.Name → AccountId), picklist / yes-no / date values fixed for you, recent imports with "Load failed rows".
 - **Added:** Field access helper: Read only, Read & Edit or No access for many fields, profiles and permission sets at once.
+- **Added:** Deploy fix list; sharing-rule record count before deploy; Error Explainer recent errors ("seen before"); Login as and SOQL from search; record Copy as JSON / WHERE / import row; Code Editor Find usages; flow checks for unconnected or empty decision outcomes.
 - **Security:** Deleting 1,000+ records in production downloads a CSV backup first; no backup, no delete.
 - Full notes: release-notes/SECURITY-RELEASE-2.8.24.md
 

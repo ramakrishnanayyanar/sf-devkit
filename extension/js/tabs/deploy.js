@@ -1,6 +1,6 @@
-import { $, esc, arr, spinner, errorBox, statusBadge, bar, pct, fmtDuration, toast, table, modal, load, save, download, stamp } from '../util.js';
+import { $, esc, arr, spinner, errorBox, statusBadge, bar, pct, fmtDuration, toast, table, modal, load, save, download, stamp, copyText } from '../util.js';
 import { diffLines } from '../diff.js';
-import { explainHtml } from '../explainer.js';
+import { explainHtml, explain } from '../explainer.js';
 import { analyzeDeployZip, base64ToBlob, readZip, writeZip } from '../zip.js';
 import { deployRecordMd } from '../more.js';
 import { openGitPush, openGitDeploy } from '../gitpush.js';
@@ -380,6 +380,7 @@ export function mount(root, ctx) {
         <div class="prog"><span>Tests ${esc(d.numberTestsCompleted ?? 0)}/${esc(d.numberTestsTotal ?? 0)}${d.numberTestErrors ? ` · <b class="err-n">${d.numberTestErrors} failures</b>` : ''}</span>${pbar(tPct)}</div>
         ${canQuick ? quickBox(quickLeft(d.completedDate, Date.now())) : ''}
         ${d.errorMessage ? `<div class="error-box">${esc(d.errorMessage)}</div>${explainHtml(d.errorMessage, esc)}` : ''}
+        ${fails.length + tFails.length > 1 ? `<details class="card dep-fix" open><summary><b>🧰 Fix list: ${fails.length + tFails.length} problem(s)</b> <button class="btn sm ghost" data-a="copyfails" title="Copy every problem as text, one per line">📋 Copy all</button></summary><table class="tbl"><thead><tr><th>#</th><th>Component</th><th>Line</th><th>What it means</th><th></th></tr></thead><tbody>${[...fails.map((c) => ({ t: c.componentType || '', n: c.fullName || c.fileName || '', l: c.lineNumber || '', m: c.problem || '', o: c })), ...tFails.map((t) => ({ t: 'Test', n: `${t.name}.${t.methodName}`, l: '', m: t.message || '', o: t }))].map((x, i) => `<tr data-cp="${esc([x.t, x.n, x.l ? `line ${x.l}` : '', x.m.replace(/\s+/g, ' ')].filter(Boolean).join(' · '))}"><td>${i + 1}</td><td><span class="tag">${esc(x.t)}</span> <b>${esc(x.n)}</b></td><td>${esc(x.l)}</td><td>${esc(explain(x.m, 1)[0]?.title || x.m.slice(0, 140))}</td><td>${openButton(x.o, esc)}</td></tr>`).join('')}</tbody></table></details>` : ''}
         ${fails.map((c) => `<div class="fail"><div class="fail-h"><span class="tag">${esc(c.componentType || '')}</span> <b>${esc(c.fullName || c.fileName || '')}</b> ${c.lineNumber ? `<span class="muted">line ${esc(c.lineNumber)}</span>` : ''}</div><pre class="msg">${esc(c.problem || '')}</pre>${explainHtml(c.problem, esc)}${aiFixButton({ type: c.componentType, name: c.fullName, line: c.lineNumber, message: c.problem })}${openButton(c, esc)}</div>`).join('')}
         ${tFails.map((t) => `<div class="fail"><div class="fail-h"><b>${esc(t.name)}.${esc(t.methodName)}</b></div><pre class="msg">${esc(t.message || '')}${t.stackTrace ? '\n\n' + esc(t.stackTrace) : ''}</pre>${explainHtml(t.message, esc)}${openButton(t, esc)}${aiFixButton({ type: 'ApexClass', name: t.name, message: `${t.name}.${t.methodName}: ${t.message || ''}\n${t.stackTrace || ''}` })}</div>`).join('')}
         ${covWarn.map((w) => `<div class="fail"><b>${esc(w.name || 'Coverage')}</b><pre class="msg">${esc(w.message)}</pre>${explainHtml(w.message, esc)}</div>`).join('')}
@@ -421,6 +422,7 @@ export function mount(root, ctx) {
     if (op) { ctx.go('codeedit', { arg: op.dataset.open }); return; }
     const a = e.target.closest('[data-a]');
     if (!a) return;
+    if (a.dataset.a === 'copyfails') { e.preventDefault(); copyText([...el('progress').querySelectorAll('.dep-fix tbody tr')].map((r) => r.dataset.cp).join('\n')); return; }
     const id = el('progress').dataset.id;
     switch (a.dataset.a) {
       case 'detect': detectTests(false); break;

@@ -9,7 +9,17 @@
 - **Recent imports (🕘):** the last 10 runs with object, action, rows, succeeded and failed. "Load failed rows" puts the failed rows back in the box to fix and run again.
 - **Production safety:** deleting 1,000 or more records in production first downloads a CSV backup of every field of those records. If the backup cannot be made, nothing is deleted.
 
+## Other tools
+- **Deploy:** a failed deploy or validation now starts with a 🧰 Fix list: every failing component and test, its line, what the error means in plain words, and an Open link to the file. 📋 Copy all copies every problem as text.
+- **Sharing Settings:** 🔢 How many records match? counts the records a new criteria rule would share, before you deploy it.
+- **Error Explainer:** 🕘 Recent errors keeps the last 20 errors you explained (this browser only), and a repeat says you have seen it before and when.
+- **Search (Ctrl+Shift+K):** type a user's name for **Login as** (or Login as in an incognito window); type a `SELECT … FROM …` query to run it in SOQL or open it in Data Export.
+- **On-page menu, record card:** Copy as JSON (every field), as a `WHERE Id` query, or as an import row (header and values of the fields you can set).
+- **Code Editor:** 🔗 Find usages opens Where Is This Used? for the open class, trigger, page or component.
+- **Flow Visualizer:** two new checks: a decision outcome that is not connected (the flow ends there), and an outcome with no conditions.
+
 ## Security and privacy
-- No new permissions or hosts. Lookups are read-only queries to your own org.
+- No new permissions or hosts. Lookups and the sharing-rule count are read-only queries to your own org. Login as from search uses the same checks as the Users tab.
+- Recent errors keep the error text in this browser only; Clear removes them.
 - Recent imports keep counts, and up to 500 failed rows per run, in this browser only (chrome.storage.local). Clear history removes them.
 - The Field access helper and every import still ask for confirmation first (org name typed in production).

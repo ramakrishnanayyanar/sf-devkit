@@ -55,6 +55,7 @@ export function mount(root, ctx) {
           <button class="btn sm" data-a="revert">↺ Revert</button>
           <button class="btn sm" data-a="hist">🕘 History</button>
           <button class="btn sm" data-a="orgcmp" title="Side-by-side with the same file in another org you are logged in to">⇄ Other org</button>
+          <button class="btn sm" data-a="usages" title="Every class, trigger, flow, LWC, Aura and page that uses this file (Where Is This Used?)">🔗 Find usages</button>
           <button class="btn sm" data-a="test" hidden>🧪 Run tests</button>
           <select class="input sm" data-el="tm" hidden title="Run the whole test class, or one test method"></select>
           <button class="btn sm" data-a="cov" hidden title="Show which lines the tests run">🟩 Coverage</button>
@@ -673,6 +674,12 @@ export function mount(root, ctx) {
     }
     if (act === 'hist') showHistory();
     if (act === 'orgcmp') compareOrg();
+    if (act === 'usages') {
+      const kind = { ApexClass: 'class', ApexTrigger: 'trigger', ApexPage: 'page', ApexComponent: 'vfcomp' }[f.kind] || (f.kind === 'LightningComponentResource' ? 'lwc' : f.kind === 'AuraDefinition' ? 'aura' : '');
+      const segs = String(f.path || '').split('/');
+      const name = f.bundle ? segs[segs.length - 2] || segs[0] : f.name.replace(/\.\w+$/, ''); // a bundle file's folder is the component name
+      ctx.go('whereused', { kind, name, dir: 'used' });
+    }
     if (act === 'dl') download(f.name, f.text, 'text/plain');
     if (act === 'next') findNext();
     if (act === 'replall') {

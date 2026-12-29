@@ -101,9 +101,17 @@
     return (l.split(': ').pop().startsWith(words.join(' ')) ? 100 : 0) + Math.max(0, 50 - first);
   }
 
+  const loginAs = (userId, incognito) => chrome.runtime.sendMessage({ type: 'sfdk-loginas', userId, incognito }, (r) => { void chrome.runtime.lastError; if (!r || !r.ok) alertNote((r && r.error) || 'Login as did not start.'); });
+  const alertNote = (m) => { try { window.__sfdkMenu?.note?.(m); } catch (e) { /* menu not open */ } console.info('[SF DevKit]', m); };
   async function dynamicItems(q) {
     const t = q.trim();
     const out = [];
+    // A typed query runs in the SOQL tool (or opens in Data Export).
+    if (/^select\s.+\sfrom\s+\w+/i.test(t)) {
+      const send = (tab) => chrome.storage.local.set({ miniQuery: t }).then(() => chrome.runtime.sendMessage({ type: 'sfdk-open', from: location.hostname, tab, arg: 'q:mini' }));
+      out.push({ icon: '▶', label: 'Run this query in SOQL', sub: t.slice(0, 120), run: () => send('soql') }, { icon: '📤', label: 'Open this query in Data Export', sub: 'CSV, Excel or Bulk export', run: () => send('export') });
+      return out;
+    }
     if (ID_RE.test(t) && /\d/.test(t)) {
       out.push({ icon: '🧾', label: `Open record ${t}`, run: (n) => go(lx(`/${t}`), n) });
       out.push({ icon: '🔍', label: `Inspect record ${t} in DevKit`, run: () => openTool('record', t) });
@@ -126,7 +134,11 @@
       wrap(query(`SELECT Id, DeveloperName, NamespacePrefix FROM LightningComponentBundle WHERE DeveloperName LIKE '${like}' ORDER BY DeveloperName LIMIT 5`, true)).then((r) => r.map((x) => ({ icon: '🧩', label: `LWC: ${x.NamespacePrefix ? x.NamespacePrefix + '__' : ''}${x.DeveloperName}`, run: (n) => go(setupAddr('LightningComponentBundles', x.Id), n) }))),
       wrap(query(`SELECT Id, Name FROM Profile WHERE Name LIKE '${like}' ORDER BY Name LIMIT 4`)).then((r) => r.map((x) => ({ icon: '👤', label: `Profile: ${x.Name}`, run: (n) => go(setupAddr('EnhancedProfiles', x.Id), n) }))),
       wrap(query(`SELECT Id, Label FROM PermissionSet WHERE IsOwnedByProfile = false AND Label LIKE '${like}' ORDER BY Label LIMIT 4`)).then((r) => r.map((x) => ({ icon: '🔑', label: `Permission set: ${x.Label}`, run: (n) => go(setupAddr('PermSets', x.Id), n) }))),
-      wrap(query(`SELECT Id, Name, Username, IsActive FROM User WHERE Name LIKE '${like}' OR Username LIKE '${like}' ORDER BY IsActive DESC, Name LIMIT 5`)).then((r) => r.map((x) => ({ icon: x.IsActive ? '🙂' : '💤', label: `User: ${x.Name}`, sub: x.Username, run: (n) => go(setupAddr('ManageUsers', `${x.Id}?noredirect=1`), n) }))),
+      wrap(query(`SELECT Id, Name, Username, IsActive FROM User WHERE Name LIKE '${like}' OR Username LIKE '${like}' ORDER BY IsActive DESC, Name LIMIT 5`)).then((r) => r.flatMap((x) => [
+        { icon: x.IsActive ? '🙂' : '💤', label: `User: ${x.Name}`, sub: x.Username, run: (n) => go(setupAddr('ManageUsers', `${x.Id}?noredirect=1`), n) },
+        ...(x.IsActive ? [{ icon: '🕶', label: `Login as ${x.Name}`, sub: `${x.Username} · opens a new tab; your admin rights apply`, run: () => loginAs(x.Id, false) },
+          { icon: '🕵️', label: `Login as ${x.Name} (incognito)`, sub: 'Private window, so your own session stays as it is', run: () => loginAs(x.Id, true) }] : []),
+      ])),
       safe.length >= 2 ? wrap(get(`/services/data/{v}/search/?q=${encodeURIComponent(`FIND {${safe.replace(/[?&|!{}[\]()^~*:\\"'+-]/g, ' ')}*} IN NAME FIELDS RETURNING Account(Id, Name), Contact(Id, Name), Opportunity(Id, Name), Lead(Id, Name) LIMIT 8`)}`))
         .then((d) => (d.searchRecords || []).map((x) => ({ icon: '📇', label: `${x.attributes.type}: ${x.Name}`, sub: 'Record', run: (n) => go(lx(`/lightning/r/${x.attributes.type}/${x.Id}/view`), n) }))) : [],
     ]);

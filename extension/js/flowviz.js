@@ -268,6 +268,14 @@ export function lintFlow(graph) {
     if (n.kind === 'recordLookups' && n.el && !arr(n.el.queriedFields).length && n.el.storeOutputAutomatically && !n.el.outputReference) push('GET_ALL_FIELDS', 'low', n.id, `"${n.label}" stores all fields automatically`, 'Choose only the fields you need; it is faster and safer.');
     if (n.kind === 'recordLookups' && n.el && !arr(n.el.filters).length && !n.el.getFirstRecordOnly) push('UNFILTERED_QUERY', 'warning', n.id, `"${n.label}" gets all records with no filter`, 'Fine when you really need every record; otherwise add filter conditions so it does not hit the 50,000 row limit.');
   }
+  // decision outcomes that lead nowhere, or test nothing
+  for (const n of graph.nodes) {
+    if (n.kind !== 'decisions' || !n.el) continue;
+    for (const r of arr(n.el.rules)) {
+      if (!r.connector) push('OUTCOME_GOES_NOWHERE', 'warning', n.id, `Outcome "${r.label || r.name}" of "${n.label}" is not connected, so the flow ends there`, 'Connect it to the next step, or remove the outcome if it is not needed.');
+      if (!arr(r.conditions).length) push('OUTCOME_NO_CONDITIONS', 'medium', n.id, `Outcome "${r.label || r.name}" of "${n.label}" has no conditions`, 'Add the conditions it should test; an outcome without conditions is never chosen as you expect.');
+    }
+  }
   // hard-coded Ids anywhere in the element
   for (const n of graph.nodes) {
     const found = new Set();

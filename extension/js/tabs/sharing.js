@@ -84,6 +84,25 @@ const RULE_TYPE = { criteria: 'SharingCriteriaRule', owner: 'SharingOwnerRule' }
 const RULE_TAG = { criteria: 'sharingCriteriaRules', owner: 'sharingOwnerRules' };
 export const SHARE_TO = { group: 'Public group', role: 'Role', roleAndSubordinates: 'Role and subordinates', roleAndSubordinatesInternal: 'Role and internal subordinates' };
 export const CRIT_OPS = ['equals', 'notEqual', 'contains', 'startsWith', 'greaterThan', 'lessThan'];
+
+/** SOQL WHERE for one sharing-rule condition, to count the records it would share. Comma = any of these values. Pure. */
+export function critWhere(field, op, value, type = 'string') {
+  if (!/^\w+(\.\w+)?$/.test(field || '')) throw new Error('Type the field API name, e.g. Type');
+  const bare = ['int', 'double', 'currency', 'percent', 'boolean', 'date', 'datetime'].includes(type);
+  const lit = (v) => (bare ? (type === 'boolean' ? String(/^(true|1|yes)$/i.test(v)) : v) : `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`);
+  const likeEsc = (v) => String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[%_]/g, '\\$&');
+  const vals = String(value ?? '').split(',').map((v) => v.trim());
+  const any = (f) => (vals.length > 1 ? `(${vals.map(f).join(' OR ')})` : f(vals[0]));
+  switch (op) {
+    case 'equals': return vals.length > 1 ? `${field} IN (${vals.map(lit).join(', ')})` : vals[0] === '' ? `${field} = null` : `${field} = ${lit(vals[0])}`;
+    case 'notEqual': return vals.length > 1 ? `${field} NOT IN (${vals.map(lit).join(', ')})` : vals[0] === '' ? `${field} != null` : `${field} != ${lit(vals[0])}`;
+    case 'contains': return any((v) => `${field} LIKE '%${likeEsc(v)}%'`);
+    case 'startsWith': return any((v) => `${field} LIKE '${likeEsc(v)}%'`);
+    case 'greaterThan': return `${field} > ${lit(vals[0])}`;
+    case 'lessThan': return `${field} < ${lit(vals[0])}`;
+    default: throw new Error(`Unknown operator ${op}`);
+  }
+}
 const xe = (v) => String(v ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
 const API = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -260,7 +279,7 @@ export function mount(root, ctx) {
         <label>Group/role API name <input class="input" name="toName" placeholder="Support_Team"></label>
       </div><p class="muted mini">Fill the form for a simple rule (one condition). For more conditions or a filter formula, click 📝 Show XML and change it there.</p>` : '<p class="muted mini">The rule as Salesforce stores it. Change it here and deploy. Changing &lt;fullName&gt; creates a new rule instead.</p>'}
       <details ${act === 'edit' ? 'open' : ''} data-x><summary>📝 Show XML</summary><textarea class="code" rows="16" data-xml>${esc(xml)}</textarea></details>
-      <div class="toolbar"><span class="grow"></span><button class="btn primary" data-go>🚀 Deploy rule</button></div><div data-msg></div>`;
+      <div class="toolbar">${act === 'new' ? '<button class="btn" data-count title="Counts the records this condition matches, before you deploy">🔢 How many records match?</button><span data-cnt class="muted"></span>' : ''}<span class="grow"></span><button class="btn primary" data-go>🚀 Deploy rule</button></div><div data-msg></div>`;
     const f = body.querySelector('[data-f]'); const ta = body.querySelector('[data-xml]'); const msg = body.querySelector('[data-msg]');
     let typed = act === 'edit';
     ta.oninput = () => { typed = true; };
@@ -270,6 +289,19 @@ export function mount(root, ctx) {
       f.addEventListener('input', () => { const k = f.querySelector('[name="kind"]').value; f.querySelectorAll('[data-k]').forEach((l) => { l.hidden = l.dataset.k !== k; }); fromForm(); });
       body.querySelector('[data-x] summary').addEventListener('click', fromForm);
     }
+    const cb = body.querySelector('[data-count]');
+    if (cb) cb.onclick = async () => {
+      const v = vals(); const out = body.querySelector('[data-cnt]');
+      if (v.kind !== 'criteria') { out.textContent = 'Owner rules share by who owns the record; there is no condition to count.'; return; }
+      try {
+        out.innerHTML = spinner('Counting…');
+        const fd = (await conn.describe(object)).fields.find((x) => x.name.toLowerCase() === v.field.toLowerCase());
+        if (!fd) throw new Error(`${object} has no field ${v.field}`);
+        const where = critWhere(fd.name, v.op, v.value, fd.type);
+        const [hit, all] = await Promise.all([conn.query(`SELECT COUNT() FROM ${object} WHERE ${where}`), conn.query(`SELECT COUNT() FROM ${object}`)]);
+        out.innerHTML = `<b>${hit.totalSize.toLocaleString()}</b> of ${all.totalSize.toLocaleString()} ${esc(object)} records match, and would get <b>${esc(v.access || 'Read')}</b> access for ${esc(v.toName || 'the chosen group')}. <span class="mini">(${esc(where)})</span>`;
+      } catch (err) { out.innerHTML = `<span class="bad-t">${esc(err.message)}</span>`; }
+    };
     body.querySelector('[data-go]').onclick = async () => {
       try { if (f && !typed) ta.value = ruleFile({ object, ...vals() }); } catch (err) { msg.innerHTML = errorBox(err); return; }
       const x = ta.value;

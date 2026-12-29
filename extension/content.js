@@ -86,7 +86,7 @@
         .cd { border: 1px solid var(--ln); border-radius: 12px; padding: 8px 10px; margin-top: 8px; background: var(--bg); }
         .ct { font-weight: 700; display: flex; align-items: center; gap: 6px; } .tg { font-size: 10px; font-weight: 700; color: var(--ac); border: 1px solid var(--ac); border-radius: 999px; padding: 0 6px; }
         .cd .kv { grid-template-columns: 82px 1fr; margin-top: 4px; } .mu { color: var(--mu); }
-        .chs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .ch { font-size: 11px; color: var(--ac) !important; border: 1px solid var(--ln); background: var(--bt); border-radius: 999px; padding: 2px 8px; text-decoration: none; } .ch:hover { border-color: var(--ac); }
+        .chs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .ch { font-size: 11px; color: var(--ac) !important; border: 1px solid var(--ln); background: var(--bt); border-radius: 999px; padding: 2px 8px; text-decoration: none; } .ch:hover { border-color: var(--ac); } button.ch { cursor: pointer; font-family: inherit; }
         .bs3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 4px; margin-top: 8px; } .bs3 button.a { text-align: center; }
         .msg { color: var(--mu); font-size: 12px; margin-top: 5px; } .err { color: #c23934; }
         .m { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--ac) transparent; overscroll-behavior: contain; }
@@ -250,7 +250,8 @@
           rec = r ? `<div class="cd"><div class="ct">🧾 Record</div><div class="kv">${row('Name', nameF ? `<b>${ex(r[nameF])}</b>` : '')}
               ${row('Record type', has('RecordTypeId') ? (r.RecordType ? `${ex(r.RecordType.Name)} <small class="mu">${ex(r.RecordType.DeveloperName)}</small>` : '<span class="mu">Master</span>') : '<span class="mu">Master (no record types on this object)</span>')}
               ${row('Owner', ex(r.Owner?.Name))}${row('Id', `<a data-ocopy="${ex(r.Id)}" title="Copy">${ex(r.Id)} 📋</a>`)}
-              ${row('Created', r.CreatedDate ? when(r.CreatedDate, r.CreatedBy?.Name) : '')}${row('Modified', r.LastModifiedDate ? when(r.LastModifiedDate, r.LastModifiedBy?.Name) : '')}</div></div>`
+              ${row('Created', r.CreatedDate ? when(r.CreatedDate, r.CreatedBy?.Name) : '')}${row('Modified', r.LastModifiedDate ? when(r.LastModifiedDate, r.LastModifiedBy?.Name) : '')}</div>
+              <div class="chs"><span class="mu" style="font-size:11px">Copy as</span><button class="ch" data-ocas="json" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Every field of this record as JSON">{ } JSON</button><button class="ch" data-ocas="where" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="A SOQL query for this record">WHERE Id</button><button class="ch" data-ocas="row" data-oo="${ex(o.name)}" data-oi="${ex(t)}" title="Header + values of the fields you can set, ready to paste into Excel or Data Import">⇥ Import row</button></div></div>`
             : '<div class="msg">No record with this Id that you can see.</div>';
         }
         const custom = /__(c|mdt|e|x|b)$/.test(o.name);
@@ -327,6 +328,20 @@
     });
     m.addEventListener('click', (e) => {
       const pb = e.target.closest('[data-pane]'); if (pb) { showPane(pb.dataset.pane); return; }
+      const ca = e.target.closest('[data-ocas]');
+      if (ca) {
+        const { ocas: how, oo: obj, oi: id } = ca.dataset;
+        const done = (txt, what) => navigator.clipboard.writeText(txt).then(() => note(`Copied ${what}`));
+        if (how === 'where') { done(`SELECT FIELDS(STANDARD) FROM ${obj} WHERE Id = '${id}'`, 'the query'); return; }
+        (async () => {
+          const [d, r] = await Promise.all([get(`/services/data/{v}/sobjects/${obj}/describe`), get(`/services/data/{v}/sobjects/${obj}/${id}`)]);
+          if (how === 'json') { const { attributes, ...rest } = r; done(JSON.stringify(rest, null, 2), `${Object.keys(rest).length} fields as JSON`); return; }
+          const cols = d.fields.filter((f) => f.createable && !['base64', 'address', 'location'].includes(f.type) && r[f.name] != null && r[f.name] !== '').map((f) => f.name);
+          const cell = (v) => String(v).replace(/[\t\r\n]+/g, ' ');
+          done(`${cols.join('\t')}\n${cols.map((c) => cell(r[c])).join('\t')}`, `${cols.length} fields as an import row`);
+        })().catch((err) => note(err.message));
+        return;
+      }
       const oc = e.target.closest('[data-ocopy]');
       if (oc) { navigator.clipboard.writeText(oc.dataset.ocopy).then(() => note(`Copied ${oc.dataset.ocopy}`)); return; }
       const ob = e.target.closest('[data-opick],[data-ometa],[data-oall],[data-oq2],[data-oq3],[data-otab]');
