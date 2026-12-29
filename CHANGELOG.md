@@ -5,6 +5,12 @@ Each entry is marked **Added**, **Changed**, **Fixed** or **Security**. Dates ar
 
 ---
 
+## 2.8.24 – 29 December 2026
+- **Added:** Data Import: live ✅/❌ mapping with the columns still needed, Excel template, lookup by Name (Account.Name → AccountId), picklist / yes-no / date values fixed for you, recent imports with "Load failed rows".
+- **Added:** Field access helper: Read only, Read & Edit or No access for many fields, profiles and permission sets at once.
+- **Security:** Deleting 1,000+ records in production downloads a CSV backup first; no backup, no delete.
+- Full notes: release-notes/SECURITY-RELEASE-2.8.24.md
+
 ## 2.8.23 – 29 December 2026
 - **Fixed:** Data Import lists every object (FieldPermissions, ObjectPermissions…) and accepts an API name typed by hand.
 - **Fixed:** Sharing Settings: sharing rules show as a tree grouped by criteria / record owner, one rule per line.

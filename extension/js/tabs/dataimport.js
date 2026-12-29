@@ -1,5 +1,6 @@
 import { downloadXlsx, readXlsx } from '../xlsx.js';
 import { $, esc, spinner, errorBox, table, toCSV, download, stamp, toast, load, save, copyText, errorHint, safeCell } from '../util.js';
+import { openFieldAccess } from './fieldaccess.js';
 import { confirmWrite } from '../guard.js';
 import { runBulk, BULK_AUTO_ROWS } from '../bulk.js';
 import { xmlEsc } from '../sf.js';
@@ -28,7 +29,28 @@ export function resolveField(v, fields) {
   const m = /\(([\w.]+)\)\s*$/.exec(t);
   const key = (m ? m[1] : t).toLowerCase();
   const f = fields.find((x) => x.name.toLowerCase() === key) || fields.find((x) => x.label.toLowerCase() === key);
-  return f ? f.name : null;
+  if (f) return f.name;
+  const lk = lookupOf(m ? m[1] : t, fields);
+  return lk ? `${lk.rel}.${lk.by}` : null;
+}
+
+/** 'Account.Name' -> the lookup field it fills: {ref: 'AccountId', rel: 'Account', by: 'Name', target: 'Account'}. Pure. */
+export function lookupOf(name, fields) {
+  const m = /^(\w+)\.(\w+)$/.exec(String(name || '').trim());
+  if (!m) return null;
+  const f = (fields || []).find((x) => x.type === 'reference' && x.relationshipName && x.relationshipName.toLowerCase() === m[1].toLowerCase() && (x.referenceTo || []).length === 1);
+  return f ? { ref: f.name, rel: f.relationshipName, by: m[2], target: f.referenceTo[0] } : null;
+}
+
+/** Mapping with each Rel.Field lookup column replaced by the lookup field it fills (for required checks and undo). Pure. */
+export const effectiveMap = (map, fields) => map.map((f) => (f && f.includes('.') ? lookupOf(f, fields)?.ref || '' : f));
+
+/** Picklist value as Salesforce spells it: matches value or label in any case; multi-select accepts ; or , between values. Pure. */
+export function fixPicklist(f, v) {
+  const vals = (f?.picklistValues || []).filter((p) => p.active !== false);
+  if (!vals.length) return v;
+  const one = (x) => { const k = x.trim().toLowerCase(); const p = vals.find((q) => q.value.toLowerCase() === k) || vals.find((q) => (q.label || '').toLowerCase() === k); return p ? p.value : x.trim(); };
+  return f.type === 'multipicklist' ? String(v).split(/[;,]/).map(one).filter(Boolean).join(';') : one(String(v));
 }
 
 /** RFC 4180 CSV parser (handles quotes, commas and newlines in values). */
@@ -140,13 +162,13 @@ export function checkRows(header, data, map, fields, action) {
   const out = [];
   if (action === 'delete' || action === 'undelete') return out;
   const fm = Object.fromEntries(fields.map((f) => [f.name, f]));
-  const mapped = new Set(map.filter(Boolean));
+  const mapped = new Set(effectiveMap(map, fields).filter(Boolean));
   const required = action === 'insert' ? fields.filter((f) => f.createable && f.nillable === false && !f.defaultedOnCreate && f.type !== 'boolean') : [];
   for (const f of required) if (!mapped.has(f.name)) out.push({ row: '', column: f.name, problem: `Required field ${f.label || f.name} has no column` });
   const num = (v) => /^-?[\d,\s]*\.?\d+$/.test(String(v).replace(/[$€£₹%]/g, '').trim());
   data.forEach((r, i) => {
     const row = i + 2;
-    for (const f of required) { const c = map.indexOf(f.name); if (c >= 0 && String(r[c] ?? '').trim() === '') out.push({ row, column: header[c], problem: `${f.label || f.name} is required` }); }
+    for (const f of required) { const c = effectiveMap(map, fields).indexOf(f.name); if (c >= 0 && String(r[c] ?? '').trim() === '') out.push({ row, column: header[c], problem: `${f.label || f.name} is required` }); }
     map.forEach((name, c) => {
       const f = fm[name]; const v = String(r[c] ?? '').trim();
       if (!f || !v || name === 'Id') return;
@@ -157,7 +179,7 @@ export function checkRows(header, data, map, fields, action) {
       if (f.type === 'reference' && !/^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(v)) out.push({ row, column: header[c], problem: `"${v.slice(0, 40)}" is not a record Id` });
       if ((f.type === 'picklist' || f.type === 'multipicklist') && f.restrictedPicklist && f.picklistValues) {
         const ok = new Set(f.picklistValues.filter((p) => p.active).map((p) => p.value));
-        const bad = (f.type === 'multipicklist' ? v.split(';') : [v]).map((x) => x.trim()).filter((x) => x && !ok.has(x));
+        const bad = (f.type === 'multipicklist' ? fixPicklist(f, v).split(';') : [fixPicklist(f, v)]).map((x) => x.trim()).filter((x) => x && !ok.has(x));
         if (bad.length) out.push({ row, column: header[c], problem: `"${bad.join(';')}" is not an allowed value of ${f.label}` });
       }
     });
@@ -249,8 +271,9 @@ export function mount(root, ctx) {
           <label data-el="hdrWrap" style="grid-column:1/-1">Custom headers <textarea class="code" rows="2" data-el="hdrs" placeholder="One per line, Name: value. For example:&#10;Sforce-Auto-Assign: FALSE&#10;Sforce-Duplicate-Rule-Header: allowSave=true"></textarea></label>
         </div>
       </details>
-      <div class="toolbar" style="margin-bottom:0"><button class="btn primary" data-a="parse">Preview & map fields →</button></div>
+      <div class="toolbar" style="margin-bottom:0"><button class="btn primary" data-a="parse">Preview & map fields →</button><span class="grow"></span><button class="btn" data-a="fieldaccess" title="Give or remove field access for profiles and permission sets: Read, Read & Edit or none. The FieldPermissions rows are made for you.">🔐 Field access helper</button></div>
     </div>
+    <details class="card imp-hist" data-el="histbox"><summary>🕘 Recent imports</summary><div data-el="hist" class="muted">No imports yet.</div></details>
     <div data-el="map"></div>
     <div data-el="out"></div>`;
   const el = (n) => $(`[data-el="${n}"]`, root);
@@ -313,7 +336,7 @@ export function mount(root, ctx) {
     if (!el('obj').value || !fields.length) { box.innerHTML = ''; return; }
     const { need, why } = neededColumns(fields, el('action').value, el('ext').value, isCmdt(el('obj').value));
     const label = (n) => fields.find((f) => f.name === n)?.label || n;
-    box.innerHTML = `<b>Columns your data needs:</b> ${need.length ? need.map((n) => `<span class="ex-chip" title="${esc(label(n))}" style="padding-right:9px">${esc(n)}</span>`).join(' ') : '<span class="muted">none required</span>'}<div class="muted" style="margin-top:4px">💡 ${esc(why)}</div>`;
+    box.innerHTML = `<b>Columns your data needs:</b> ${need.length ? need.map((n) => `<span class="ex-chip" title="${esc(label(n))}" style="padding-right:9px">${esc(n)}</span>`).join(' ') : '<span class="muted">none required</span>'}<div class="muted" style="margin-top:4px">💡 ${esc(why)}</div>${need.length ? '<button class="btn sm" data-a="template" style="margin-top:6px" title="An Excel file with these columns, ready to fill in">⬇ Template (Excel)</button>' : ''}`;
   }
 
   function readRows() { return el('csv')._rows || parseCSV(el('csv').value); }
@@ -346,7 +369,7 @@ export function mount(root, ctx) {
     // Insert makes new records with new Ids, so an Id column is never sent: it is skipped, not mapped.
     const usable = fields.filter((f) => (f.name === 'Id' && (md || action !== 'insert')) || (md ? (f.name === 'DeveloperName' || f.name === 'MasterLabel' || /__c$/.test(f.name)) : action === 'insert' ? f.createable : f.updateable || f.createable || f.idLookup));
     const memory = await load(memKey(), {});
-    const matched = header.map((h) => (h.startsWith('__') ? '' : matchField(h, usable, memory)));
+    const matched = header.map((h) => (h.startsWith('__') ? '' : h.includes('.') ? (lookupOf(h, fields) ? resolveField(h, fields) : '') : matchField(h, usable, memory)));
     if (!md && !mdapi() && action !== 'insert' && !matched.includes('Id')) {
       const c = detectIdColumn(header, data, objInfo().keyPrefix, el('obj').value);
       if (c >= 0 && !header[c].startsWith('__')) matched[c] = 'Id';
@@ -355,27 +378,43 @@ export function mount(root, ctx) {
     const needId = NEEDS_ID.includes(action);
     const badIds = idCol >= 0 && needId ? data.filter((r) => idProblem(r[idCol], objInfo().keyPrefix, prefixes)).length : 0;
     el('map').innerHTML = `
-      <datalist id="imp-fields">${usable.map((f) => `<option value="${esc(f.name)}">${esc(f.label)} · ${esc(f.type)}</option>`).join('')}</datalist>
+      <datalist id="imp-fields">${usable.map((f) => `<option value="${esc(f.name)}">${esc(f.label)} · ${esc(f.type)}</option>`).join('')}${md || action === 'delete' || action === 'undelete' ? '' : usable.filter((f) => f.type === 'reference' && f.relationshipName && (f.referenceTo || []).length === 1).map((f) => `<option value="${esc(f.relationshipName)}.Name">Find ${esc(f.referenceTo[0])} by Name → ${esc(f.name)}</option>`).join('')}</datalist>
+      <div data-el="mapwarn"></div>
       <h4>Field mapping · ${data.length.toLocaleString()} rows · ${matched.filter(Boolean).length} of ${header.length} columns will be imported</h4>
       ${action === 'insert' && !md && header.some((h) => /^id$/i.test(String(h).trim())) ? `<div class="note">🔑 Column <b>${esc(header.find((h) => /^id$/i.test(String(h).trim())))}</b> is skipped: Insert creates new records, and Salesforce gives them new Ids. To change the existing records instead, choose <b>Update</b> (or Upsert).</div>` : ''}
       ${needId ? (idCol >= 0
     ? `<div class="${badIds ? 'error-box' : 'ok-box'}">🔑 Record Id column: <b>${esc(header[idCol])}</b> → Id.${badIds ? ` ${badIds} row(s) have a missing or wrong Id; they will be marked Failed and not sent.` : ''}</div>`
     : `<div class="error-box">🔑 ${esc(ACTIONS[action])} needs the record Id. No column was recognised as the Id: type <b>Id</b> in the field box of the column that holds record Ids.</div>`) : ''}
-      <p class="muted">Type to search fields by name or label. Leave a box empty to skip that column (shown grey). ${md ? 'DeveloperName is required; MasterLabel is the record label.' : ''}</p>
+      <p class="muted">Type to search fields by name or label. Leave a box empty to skip that column (shown grey). ${md ? 'DeveloperName is required; MasterLabel is the record label.' : 'To link a parent without its Id, map the column to <b>Account.Name</b> (or any Relationship.Field): the Id is looked up for you.'} Yes/No, 1/0, dates like 12/31/2026 and picklist values in any case are fixed for you.</p>
       ${table([
+    { key: 'ok', label: '', render: (r, i) => `<span data-st="${i}">${r.h.startsWith('__') ? '' : matched[i] ? '✅' : '➖'}</span>` },
     { key: 'h', label: 'Column', render: (r, i) => `<b class="${matched[i] ? '' : 'muted'}">${esc(r.h)}</b>${matched[i] === 'Id' ? ' <span class="badge ok">🔑 record Id</span>' : ''}` },
     { key: 'f', label: 'Salesforce field', render: (r, i) => (r.h.startsWith('__') ? '<span class="muted">skipped (result column)</span>' : `<input class="input map ${matched[i] ? 'ok' : ''}" list="imp-fields" data-col="${i}" value="${esc(matched[i])}" placeholder="— skip —">`) },
-    { key: 't', label: 'Type', render: (r, i) => { const f = fields.find((x) => x.name === matched[i]); return esc(f ? f.type + (f.nillable === false && f.createable && !f.defaultedOnCreate && f.type !== 'boolean' ? ' · required' : '') : ''); } },
+    { key: 't', label: 'Type', render: (r, i) => { const lk = lookupOf(matched[i], fields); if (lk) return esc(`lookup · ${lk.target} by ${lk.by} → ${lk.ref}`); const f = fields.find((x) => x.name === matched[i]); return esc(f ? f.type + (f.nillable === false && f.createable && !f.defaultedOnCreate && f.type !== 'boolean' ? ' · required' : '') : ''); } },
     { key: 's', label: 'Sample', render: (r, i) => `<span class="${matched[i] ? '' : 'muted'}">${esc((data[0] || [])[i] ?? '')}</span>` },
   ], header.map((h) => ({ h })))}
       <div class="toolbar"><button class="btn" data-a="check" ${METADATA_ACTIONS[action] ? 'hidden' : ''} title="Checks required fields, lengths, numbers, dates, emails, Ids and picklist values against the field definitions. Nothing is saved.">🔍 Check rows first</button>${['insert', 'update'].includes(action) && !md ? '<button class="btn" data-a="dryrun" title="Salesforce saves the first rows for real (validation rules, triggers, flows, duplicate rules) and then undoes everything. Nothing is kept.">🧪 Test run on Salesforce</button>' : ''}<button class="btn primary" data-a="run">▶ Run ${esc(METADATA_ACTIONS[action] || ACTIONS[action] || action)}</button><button class="btn" data-a="stop">■ Stop</button></div>`;
+    mapWarn();
+  }
+  // Live ✅ / ❌ per column, and the required fields that still have no column.
+  function mapWarn() {
+    const box = el('mapwarn'); if (!box) return;
+    const m = currentMap();
+    root.querySelectorAll('[data-col]').forEach((inp) => { const c = +inp.dataset.col; const st = root.querySelector(`[data-st="${c}"]`); inp.classList.toggle('ok', !!m[c]); inp.classList.toggle('bad', m[c] === null); if (st) st.textContent = m[c] === null ? '❌' : m[c] ? '✅' : '➖'; });
+    const action = el('action').value;
+    const eff = new Set(effectiveMap(m, fields).filter(Boolean));
+    const need = METADATA_ACTIONS[action] || ['insert', 'upsert'].includes(action) ? neededColumns(fields, action, el('ext').value, isCmdt(el('obj').value)).need : NEEDS_ID.includes(action) ? ['Id'] : [];
+    const missing = need.filter((n) => !eff.has(n));
+    const unknown = m.filter((x) => x === null).length;
+    box.innerHTML = missing.length || unknown ? `<div class="error-box">${missing.length ? `❌ Still needed: ${missing.map((n) => `<b>${esc(n)}</b>`).join(', ')}. Map a column to ${missing.length > 1 ? 'each' : 'it'}${action === 'upsert' ? ' (new rows need the required fields)' : ''}.` : ''}${unknown ? ` ❌ ${unknown} column(s) name a field that does not exist.` : ''}</div>` : need.length ? '<div class="ok-box">✅ Every column the action needs is mapped.</div>' : '';
   }
 
   function convert(f, v) {
     if (v === '' || v == null) return null;
     v = String(v);
     if (!f) return v;
-    if (f.type === 'boolean') return /^(true|1|yes|y)$/i.test(v.trim());
+    if (f.type === 'boolean') return /^(true|1|yes|y|x|✓)$/i.test(v.trim());
+    if (f.type === 'picklist' || f.type === 'multipicklist') return fixPicklist(f, v);
     if (['int', 'double', 'currency', 'percent'].includes(f.type)) { const n = Number(v.replace(/[,\s$€£₹%]/g, '')); return isNaN(n) ? v : n; }
     if (f.type === 'date' || f.type === 'datetime') return toSfDate(v, f.type);
     return v;
@@ -412,9 +451,13 @@ export function mount(root, ctx) {
     if (action === 'update' && map.indexOf('Id') < 0) { toast('Map the column that holds record Ids to Id', 'bad'); return; }
     const fmap = Object.fromEntries(fields.map((f) => [f.name, f]));
     const blanks = el('blanks').checked;
-    const recs = data.slice(0, 200).map((row) => {
-      const rec = { attributes: { type: obj } };
-      map.forEach((f, c) => { if (!f || (f === 'Id' && action === 'insert')) return; const v = convert(fmap[f], row[c] ?? ''); if (v === null && !blanks && f !== 'Id') return; rec[f] = typeof v === 'string' && f === 'Id' ? v.trim() : v; });
+    const first = data.slice(0, 200).map((_, i) => i);
+    let looked = { set: new Map(), err: new Map() };
+    if (map.some((f) => f && f.includes('.'))) { try { looked = await resolveLookups(map, first); } catch (e) { out0(errorBox(e)); return; } }
+    if (looked.err.size) { const [i, msg] = [...looked.err][0]; out0(errorBox(`Row ${i + 2}: ${msg}${looked.err.size > 1 ? ` (and ${looked.err.size - 1} more)` : ''}`)); return; }
+    const recs = data.slice(0, 200).map((row, i) => {
+      const rec = { attributes: { type: obj }, ...looked.set.get(i) };
+      map.forEach((f, c) => { if (!f || f.includes('.') || (f === 'Id' && action === 'insert')) return; const v = convert(fmap[f], row[c] ?? ''); if (v === null && !blanks && f !== 'Id') return; rec[f] = typeof v === 'string' && f === 'Id' ? v.trim() : v; });
       return rec;
     });
     let plan;
@@ -430,7 +473,8 @@ export function mount(root, ctx) {
 
   // ↩ Undo the last run: delete what was inserted, put back old values of what was updated, undelete what was deleted.
   let undo = null; // {obj, kind: 'delete'|'update'|'undelete', ids?, recs?}
-  const UNDO_MAX = 10000; // shortcut: old values are read before an update only up to 10,000 rows; larger runs have no Undo.
+  const PROD_BACKUP_ROWS = 1000;
+const UNDO_MAX = 10000; // shortcut: old values are read before an update only up to 10,000 rows; larger runs have no Undo.
   // Tooling API has no collection DML here: one call per row, each answered like a composite result.
   async function toolingRows(obj, action, idx, buildRec, ids) {
     const one = async (i, k) => {
@@ -445,6 +489,66 @@ export function mount(root, ctx) {
     const out = [];
     for (let k = 0; k < idx.length; k++) out.push(await one(idx[k], k));
     return out;
+  }
+  // Rel.Field columns -> the parent Id per row. -> { set: Map(row -> {AccountId: id}), err: Map(row -> message) }
+  async function resolveLookups(map, rows) {
+    const set = new Map(); const err = new Map();
+    const lit = (v) => `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+    for (const [c, name] of map.entries()) {
+      const lk = name && name.includes('.') ? lookupOf(name, fields) : null;
+      if (!lk) continue;
+      const vals = [...new Set(rows.map((i) => String(data[i][c] ?? '').trim()).filter(Boolean))];
+      const hits = new Map();
+      for (let k = 0; k < vals.length; k += 100) {
+        out0(spinner(`Looking up ${lk.target} by ${lk.by}: ${k} of ${vals.length}…`));
+        const recs = (await conn.query(`SELECT Id, ${lk.by} FROM ${lk.target} WHERE ${lk.by} IN (${vals.slice(k, k + 100).map(lit).join(',')})`)).records;
+        for (const r of recs) { const key = String(r[lk.by] ?? '').toLowerCase(); hits.set(key, [...(hits.get(key) || []), r.Id]); }
+      }
+      for (const i of rows) {
+        const v = String(data[i][c] ?? '').trim();
+        if (!v) continue;
+        const ids = hits.get(v.toLowerCase()) || [];
+        if (ids.length === 1) set.set(i, { ...(set.get(i) || {}), [lk.ref]: ids[0] });
+        else err.set(i, ids.length ? `"${v}" matches ${ids.length} ${lk.target} records by ${lk.by}: use the Id instead` : `No ${lk.target} has ${lk.by} "${v}"`);
+      }
+    }
+    return { set, err };
+  }
+  // Production safety: every field of the records about to be deleted, saved to a CSV first.
+  async function backupBeforeDelete(obj, ids) {
+    const cols = fields.filter((f) => !['base64', 'address', 'location'].includes(f.type)).map((f) => f.name);
+    const recs = [];
+    for (let i = 0; i < ids.length; i += 200) { out0(spinner(`Backing up ${i} of ${ids.length} records before delete…`)); recs.push(...(await conn.query(`SELECT ${cols.join(', ')} FROM ${obj} WHERE Id IN ('${ids.slice(i, i + 200).join("','")}')`)).records); }
+    download(`backup_${obj}_${stamp()}.csv`, toCSV(cols, recs));
+    return recs.length;
+  }
+  async function addHistory(obj, action, rows) {
+    try {
+      const failed = rows.filter((i) => res[i]?.status === 'Failed');
+      const entry = { t: Date.now(), host: conn.host, org: conn.org?.Name || conn.host, apitype: el('apitype').value, obj, action, total: rows.length, ok: rows.filter((i) => res[i]?.status === 'Succeeded').length, bad: failed.length,
+        // shortcut: only up to 500 failed rows are kept (in this browser only), enough to fix and retry; older runs keep counts only.
+        header, failed: failed.slice(0, 500).map((i) => data[i]) };
+      const list = [entry, ...(await load('importHistory', []))].slice(0, 10);
+      await save('importHistory', list);
+      drawHistory(list);
+    } catch (e) { /* history is a convenience */ }
+  }
+  async function drawHistory(list) {
+    list = list || await load('importHistory', []);
+    el('hist').innerHTML = list.length ? `<ul class="imp-hl">${list.map((h, k) => `<li><b>${esc(ACTIONS[h.action]?.split(' ')[0] || METADATA_ACTIONS[h.action] || h.action)}</b> ${esc(h.obj)} · ${h.total} rows · <span class="ok-t">${h.ok} ok</span>${h.bad ? ` · <span class="bad-t">${h.bad} failed</span>` : ''} · <span class="muted">${esc(h.org)} · ${new Date(h.t).toLocaleString()}</span>${h.bad && h.failed?.length ? ` <button class="btn sm" data-hist="${k}" title="Puts the failed rows back in the box above so you can fix and run them again">↻ Load failed rows</button>` : ''}</li>`).join('')}</ul><button class="btn sm ghost" data-a="histclear">Clear history</button>` : 'No imports yet.';
+  }
+  drawHistory();
+  async function loadHistory(k) {
+    const h = (await load('importHistory', []))[k];
+    if (!h) return;
+    if (h.host !== conn.host && !confirm(`This import ran in ${h.org}. Load its failed rows here (${conn.org?.Name || conn.host})?`)) return;
+    el('apitype').value = h.apitype || ''; loadObjects();
+    const o = { name: h.obj, label: h.obj };
+    el('csv')._rows = null; el('csv').readOnly = false;
+    el('csv').value = [h.header, ...h.failed].map((r) => r.map((v) => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
+    setObject(o, true); await loadFields(); syncAction(); el('action').value = h.action; actionTouched = true; syncExt();
+    await parse();
+    el('csv').scrollIntoView({ block: 'center' });
   }
   async function oldValues(obj, ids, fieldNames) {
     const out = [];
@@ -503,10 +607,21 @@ export function mount(root, ctx) {
       if (p && !(action === 'upsert' && !String(data[i][idCol] || '').trim())) res[i] = { status: 'Failed', id: '', action: '', error: p };
       else { res[i] = { status: 'Queued', id: '', action: '', error: '' }; send.push(i); }
     }
+    let looked = { set: new Map(), err: new Map() };
+    if (map.some((f) => f && f.includes('.')) && !['delete', 'undelete'].includes(action)) {
+      try { looked = await resolveLookups(map, send); } catch (e) { out0(errorBox(e)); send.forEach((i) => { res[i] = { status: 'Failed', id: '', action: '', error: `Lookup failed: ${e.message}` }; }); drawResults(); return; }
+      for (const [i, msg] of looked.err) { res[i] = { status: 'Failed', id: '', action: '', error: msg }; }
+      send.splice(0, send.length, ...send.filter((i) => !looked.err.has(i)));
+    }
+    if (prod && action === 'delete' && send.length >= PROD_BACKUP_ROWS) {
+      try { const n = await backupBeforeDelete(obj, send.map((i) => String(data[i][idCol]).trim())); toast(`Backup of ${n} records downloaded before the delete`, 'ok'); }
+      catch (e) { out0(errorBox(`Delete stopped: the backup could not be made (${e.message}). Nothing was deleted.`)); send.forEach((i) => { res[i] = { status: 'Skipped', id: '', action: '', error: 'Backup failed, not deleted' }; }); drawResults(); return; }
+    }
     const buildRec = (i) => {
       const rec = { attributes: { type: obj } };
+      Object.assign(rec, looked.set.get(i));
       map.forEach((f, c) => {
-        if (!f) return;
+        if (!f || f.includes('.')) return;
         const val = convert(fmap[f], data[i][c] ?? '');
         if (val === null && !blanks && f !== 'Id') return;
         rec[f] = typeof val === 'string' && f === 'Id' ? val.trim() : val;
@@ -519,7 +634,7 @@ export function mount(root, ctx) {
     let before = null;
     if (action === 'update' && send.length <= UNDO_MAX && !tooling()) {
       out0(spinner('Saving the current values so you can undo…'));
-      try { before = await oldValues(obj, send.map((i) => String(data[i][idCol]).trim()), map); } catch { before = null; }
+      try { before = await oldValues(obj, send.map((i) => String(data[i][idCol]).trim()), effectiveMap(map, fields)); } catch { before = null; }
     }
     const api = el('api').value;
     const bulk = !tooling() && action !== 'undelete' && (api === 'bulk' || (api === 'auto' && send.length >= BULK_AUTO_ROWS));
@@ -547,6 +662,7 @@ export function mount(root, ctx) {
       running = false;
       setUndo(obj, action, before);
       drawResults();
+      addHistory(obj, action, rowsToRun);
       return;
     }
     const size = Math.max(1, Math.min(200, Number(el('batch').value) || 200));
@@ -589,6 +705,7 @@ export function mount(root, ctx) {
     running = false;
     setUndo(obj, action, before);
     drawResults();
+    addHistory(obj, action, rowsToRun);
   }
 
   // Results: the pasted data with __Status, __Id, __Action, __Errors on the right; filter by status; copy back to Excel.
@@ -737,10 +854,19 @@ export function mount(root, ctx) {
     } catch (e) { el('out').innerHTML = errorBox(e); }
   }
 
+  root.addEventListener('input', (e) => { if (e.target.matches('[data-col]')) mapWarn(); });
   root.addEventListener('click', (e) => {
+    const hb = e.target.closest('[data-hist]');
+    if (hb) { loadHistory(+hb.dataset.hist).catch((err) => toast(err.message, 'bad')); return; }
     const a = e.target.closest('[data-a]');
     if (!a) return;
     if (a.dataset.a === 'parse') parse().catch((err) => toast(err.message, 'bad'));
+    if (a.dataset.a === 'fieldaccess') openFieldAccess(conn, el('obj').value && !isCmdt(el('obj').value) && !tooling() ? el('obj').value : '');
+    if (a.dataset.a === 'histclear') save('importHistory', []).then(() => drawHistory([]));
+    if (a.dataset.a === 'template') {
+      const { need } = neededColumns(fields, el('action').value, el('ext').value, isCmdt(el('obj').value));
+      downloadXlsx(`${el('obj').value}_${el('action').value}_template.xlsx`, need.map((n) => ({ key: n, label: n })), [], el('obj').value.slice(0, 30));
+    }
     if (a.dataset.a === 'run') run();
     if (a.dataset.a === 'retry') run({ onlyFailed: true });
     if (a.dataset.a === 'check') checkOnly();
